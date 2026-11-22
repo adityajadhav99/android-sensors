@@ -1,0 +1,113 @@
+package com.pixel7.sensors.domain.model
+
+/**
+ * Top-level instrument tabs in the Pixel 7 Local Sensor Cockpit.
+ */
+enum class CockpitTab(val label: String, val title: String) {
+    COCKPIT("Cockpit", "PIXEL 7 COCKPIT"),
+    COMPASS("Compass", "MAG / TRUE COMPASS"),
+    IMU("IMU", "IMU & ATTITUDE"),
+    GNSS("GNSS", "GNSS & SKYPLOT"),
+    SENSORS("Sensors", "BARO & DIAGNOSTICS"),
+}
+
+/**
+ * Exact minimal set of hardware sensors & GNSS streams needed for the currently visible tab.
+ * Keeping unused subsystems powered off (especially BCM47765 GNSS and wake-up Proximity)
+ * dramatically cuts Pixel 7 battery draw without sacrificing responsiveness.
+ */
+data class SensorSubscriptionProfile(
+    val rotationVector: Boolean = false,
+    val accelerometer: Boolean = false,
+    val linearAcceleration: Boolean = false,
+    val gravity: Boolean = false,
+    val gyroscope: Boolean = false,
+    val magnetometer: Boolean = false,
+    val barometer: Boolean = false,
+    val light: Boolean = false,
+    val proximity: Boolean = false,
+    val gnss: Boolean = false,
+    val captureWaveforms: Boolean = false,
+    val uiEmitIntervalMs: Long = 33L,
+    val powerSaveMode: Boolean = false,
+) {
+    val activeSensorChannelCount: Int
+        get() = listOf(
+            rotationVector,
+            accelerometer,
+            linearAcceleration,
+            gravity,
+            gyroscope,
+            magnetometer,
+            barometer,
+            light,
+            proximity,
+        ).count { it }
+}
+
+/**
+ * Pure-Kotlin battery optimization policy mapping visible tab + system Battery Saver state
+ * to the minimal hardware subscription profile on Google Pixel 7.
+ */
+object SensorProfilePolicy {
+
+    fun profileFor(
+        tab: CockpitTab,
+        hasRotationVector: Boolean,
+        hasCachedDeclination: Boolean,
+        powerSaveMode: Boolean,
+    ): SensorSubscriptionProfile {
+        val base = when (tab) {
+            CockpitTab.COCKPIT -> SensorSubscriptionProfile(
+                rotationVector = hasRotationVector,
+                accelerometer = true,
+                magnetometer = true,
+                barometer = true,
+                gnss = true,
+                uiEmitIntervalMs = 25L, // ~40 Hz smooth HUD
+            )
+
+            CockpitTab.COMPASS -> SensorSubscriptionProfile(
+                rotationVector = hasRotationVector,
+                accelerometer = !hasRotationVector, // Only needed if RotVec fallback is required
+                magnetometer = true,
+                // Keep GNSS off once we already obtained one offline WMM declination fix!
+                gnss = !hasCachedDeclination,
+                uiEmitIntervalMs = 22L, // ~45 Hz silky compass bezel
+            )
+
+            CockpitTab.IMU -> SensorSubscriptionProfile(
+                rotationVector = hasRotationVector,
+                accelerometer = true,
+                linearAcceleration = true,
+                gravity = true,
+                gyroscope = true,
+                magnetometer = !hasRotationVector, // Only if RotVec unavailable
+                gnss = false, // Shut down BCM47765 GNSS on IMU screen
+                captureWaveforms = true,
+                uiEmitIntervalMs = 25L, // ~40 Hz oscilloscope & horizon
+            )
+
+            CockpitTab.GNSS -> SensorSubscriptionProfile(
+                gnss = true,
+                uiEmitIntervalMs = 200L, // GPS updates at 1 Hz; 5 Hz UI cadence saves CPU
+            )
+
+            CockpitTab.SENSORS -> SensorSubscriptionProfile(
+                barometer = true,
+                light = true,
+                proximity = true, // Wake-up proximity ONLY active while inspecting Sensors tab
+                uiEmitIntervalMs = 150L, // Baro 5 Hz, ALS/Prox 2 Hz
+            )
+        }
+
+        return if (powerSaveMode) {
+            base.copy(
+                uiEmitIntervalMs = (base.uiEmitIntervalMs * 2L).coerceAtMost(400L),
+                powerSaveMode = true,
+            )
+        } else {
+            base
+        }
+    }
+}
