@@ -1,0 +1,43 @@
+# Android & Gradle
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+*/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.keystore
+*.jks
+
+# Kotlin / Java
+hs_err_pid*
+replay_pid*
+
+# OS / Editor
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+.vscode/
+
+# Python (audit & hook cache)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local diagnostic captures (never commit personal GNSS/sensor dumps!)
+*.csv
+*.gpx
+*.kml
+*.nmea
+sensor_dumps/
+gnss_logs/
