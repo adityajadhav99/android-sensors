@@ -64,6 +64,13 @@ ROBOTICS_ALLOWED_PERMISSIONS = {
     "android.permission.POST_NOTIFICATIONS",
 }
 
+# User-approved opt-in local-only CSV Recording Foreground Service permissions (zero network)
+APPROVED_LOCAL_LOGGING_FGS_PERMISSIONS = {
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+}
+
 GATED_PERMISSIONS = {
     "android.permission.HIGH_SAMPLING_RATE_SENSORS",
     "android.permission.FOREGROUND_SERVICE",
@@ -164,6 +171,8 @@ def audit_manifest(path: Path, root: Path, findings: list[Finding]) -> None:
             findings.append(Finding("ERROR", rel, "FORBIDDEN_PERMISSION", f"Forbidden permission declared: {name}"))
         elif name in GATED_PERMISSIONS:
             if is_robotics and name in ROBOTICS_ALLOWED_PERMISSIONS:
+                continue
+            if name in APPROVED_LOCAL_LOGGING_FGS_PERMISSIONS:
                 continue
             findings.append(Finding("WARN", rel, "GATED_PERMISSION", f"Gated permission requires explicit approval: {name}"))
 
@@ -269,8 +278,8 @@ def audit_source_file(path: Path, root: Path, findings: list[Finding]) -> None:
                 )
             )
 
-    if ("/domain/math/" in norm or "/domain/ros/" in norm) and re.search(r"^\s*import\s+android\.", cleaned, re.M):
-        findings.append(Finding("ERROR", rel, "DOMAIN_BOUNDARY", "domain/math/ and domain/ros/ must be pure Kotlin with zero android.* imports"))
+    if ("/domain/math/" in norm or "/domain/ros/" in norm or "/domain/logging/" in norm) and re.search(r"^\s*import\s+android\.", cleaned, re.M):
+        findings.append(Finding("ERROR", rel, "DOMAIN_BOUNDARY", "domain/math/, domain/ros/, and domain/logging/ must be pure Kotlin with zero android.* imports"))
 
     if not is_test and SENSITIVE_LOG_PATTERN.search(cleaned):
         findings.append(Finding("WARN", rel, "SENSITIVE_LOG", "Possible raw GPS coordinate logging detected; ensure BuildConfig.DEBUG gating and redaction"))

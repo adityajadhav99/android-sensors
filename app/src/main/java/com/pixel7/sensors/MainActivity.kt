@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.view.Surface
@@ -21,12 +22,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Hub
@@ -45,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.pixel7.sensors.data.logging.LogFileRepository
+import com.pixel7.sensors.domain.logging.CsvLogFormatter
+import com.pixel7.sensors.domain.logging.LoggingConfig
+import com.pixel7.sensors.domain.logging.SavedLogInfo
 import com.pixel7.sensors.domain.model.CockpitTab
 import com.pixel7.sensors.domain.model.CompassPostureMode
 import com.pixel7.sensors.domain.model.DisplayRotation
@@ -61,6 +68,8 @@ import com.pixel7.sensors.domain.model.SpeedUnit
 import com.pixel7.sensors.domain.ros.RosConfig
 import com.pixel7.sensors.domain.ros.RosConnectionState
 import com.pixel7.sensors.ros.RosFeatureFactory
+import com.pixel7.sensors.ui.components.ActiveLoggingStrip
+import com.pixel7.sensors.ui.components.DataLoggerSettingsSheet
 import com.pixel7.sensors.ui.components.StatusPill
 import com.pixel7.sensors.ui.screens.CockpitScreen
 import com.pixel7.sensors.ui.screens.CockpitUiState
@@ -132,6 +141,21 @@ class MainActivity : ComponentActivity() {
                     viewModel.startRosPublishing()
                 }
 
+                val logNotificationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) {
+                    // Proceed regardless: local Recording Foreground Service runs cleanly even if notification is dismissed
+                    viewModel.startLogging()
+                }
+
+                val saveAsCsvLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("text/csv"),
+                ) { destUri ->
+                    if (destUri != null) {
+                        viewModel.exportSavedLogToUri(destUri)
+                    }
+                }
+
                 val requestLocationPermissions = {
                     permissionLauncher.launch(
                         arrayOf(
@@ -151,6 +175,35 @@ class MainActivity : ComponentActivity() {
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         viewModel.startRosPublishing()
+                    }
+                }
+
+                val startLoggingWithNotificationCheck = {
+                    if (ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        logNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        viewModel.startLogging()
+                    }
+                }
+
+                val shareSavedLog: (SavedLogInfo) -> Unit = { saved ->
+                    runCatching {
+                        val intent = LogFileRepository.buildShareIntent(
+                            context = this@MainActivity,
+                            contentUri = Uri.parse(saved.contentUriString),
+                            displayName = saved.displayName,
+                        )
+                        startActivity(intent)
+                    }
+                }
+
+                val saveAsSavedLog: (SavedLogInfo) -> Unit = { saved ->
+                    runCatching {
+                        saveAsCsvLauncher.launch(saved.displayName)
                     }
                 }
 
@@ -175,6 +228,13 @@ class MainActivity : ComponentActivity() {
                     onUpdateRosConfig = viewModel::updateRosConfig,
                     onStartRosPublishing = startRosWithNotificationCheck,
                     onStopRosPublishing = viewModel::stopRosPublishing,
+                    onStartLogging = startLoggingWithNotificationCheck,
+                    onStopLogging = viewModel::stopLogging,
+                    onUpdateLoggingConfig = viewModel::updateLoggingConfig,
+                    onShareSavedLog = shareSavedLog,
+                    onSaveAsSavedLog = saveAsSavedLog,
+                    onDismissSavedLog = viewModel::dismissSavedLogBanner,
+                    onDismissLoggingError = viewModel::dismissLoggingError,
                 )
             }
         }
@@ -251,9 +311,17 @@ private fun Pixel7CockpitApp(
     onUpdateRosConfig: (RosConfig) -> Unit,
     onStartRosPublishing: () -> Unit,
     onStopRosPublishing: () -> Unit,
+    onStartLogging: () -> Unit,
+    onStopLogging: () -> Unit,
+    onUpdateLoggingConfig: (LoggingConfig) -> Unit,
+    onShareSavedLog: (SavedLogInfo) -> Unit,
+    onSaveAsSavedLog: (SavedLogInfo) -> Unit,
+    onDismissSavedLog: () -> Unit,
+    onDismissLoggingError: () -> Unit,
 ) {
     val visibleTabs = CockpitTab.visibleTabs(state.rosEnabled)
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var showLoggerSettingsSheet by rememberSaveable { mutableStateOf(false) }
     val clampedIndex = selectedTabIndex.coerceIn(0, visibleTabs.lastIndex)
     val activeTab = visibleTabs[clampedIndex]
 
@@ -264,7 +332,7 @@ private fun Pixel7CockpitApp(
     Scaffold(
         containerColor = CockpitColors.OledBlack,
         topBar = {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(CockpitColors.SurfaceDark)
@@ -273,17 +341,20 @@ private fun Pixel7CockpitApp(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = activeTab.title,
                         style = CockpitTextStyles.TabularMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (state.isPowerSaveMode) {
@@ -327,16 +398,36 @@ private fun Pixel7CockpitApp(
                         }
 
                         StatusPill(
+                            text = if (state.loggingSession.isBusy) {
+                                "■ ${CsvLogFormatter.formatDurationMmSs(state.loggingSession.elapsedMs)}"
+                            } else {
+                                "● REC"
+                            },
+                            accentColor = CockpitColors.SignalRed,
+                            onClick = {
+                                if (state.loggingSession.isBusy) {
+                                    onStopLogging()
+                                } else {
+                                    onStartLogging()
+                                }
+                            },
+                        )
+
+                        StatusPill(
                             text = if (state.preferences.keepScreenOn) "AWAKE" else "AUTO",
                             accentColor = if (state.preferences.keepScreenOn) CockpitColors.Amber else CockpitColors.TextSecondary,
                             onClick = onToggleAwake,
                         )
                     }
                 }
-                HorizontalDivider(
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    color = CockpitColors.CardBorder,
-                )
+                HorizontalDivider(color = CockpitColors.CardBorder)
+                if (state.loggingSession.isBusy) {
+                    ActiveLoggingStrip(
+                        session = state.loggingSession,
+                        onStopLogging = onStopLogging,
+                        onOpenSettings = { showLoggerSettingsSheet = true },
+                    )
+                }
             }
         },
         bottomBar = {
@@ -376,6 +467,14 @@ private fun Pixel7CockpitApp(
                 state = state,
                 onCycleSpeedUnit = onCycleSpeedUnit,
                 onRequestLocationPermission = onRequestLocationPermission,
+                onStartLogging = onStartLogging,
+                onStopLogging = onStopLogging,
+                onUpdateLoggingConfig = onUpdateLoggingConfig,
+                onOpenLoggingSettings = { showLoggerSettingsSheet = true },
+                onShareSavedLog = onShareSavedLog,
+                onSaveAsSavedLog = onSaveAsSavedLog,
+                onDismissSavedLog = onDismissSavedLog,
+                onDismissLoggingError = onDismissLoggingError,
                 modifier = contentMod,
             )
 
@@ -423,5 +522,14 @@ private fun Pixel7CockpitApp(
                 modifier = contentMod,
             )
         }
+    }
+
+    if (showLoggerSettingsSheet) {
+        DataLoggerSettingsSheet(
+            config = state.loggingConfig,
+            isRecording = state.loggingSession.isBusy,
+            onUpdateConfig = onUpdateLoggingConfig,
+            onDismiss = { showLoggerSettingsSheet = false },
+        )
     }
 }

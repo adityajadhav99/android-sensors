@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.pixel7.sensors.domain.logging.CsvLogFormatter
 import com.pixel7.sensors.domain.math.BarometerMath
 import com.pixel7.sensors.domain.model.EnvironmentSnapshot
 import com.pixel7.sensors.domain.model.HardwareSensorInfo
@@ -196,7 +197,13 @@ fun SensorsDiagnosticsScreen(
             }
             Text("• Cloud Backup & Device Transfer: EXCLUDED", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
             Text("• Location Engine: Pure AOSP LocationManager", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
-            Text("• Telemetry Persistence: Ephemeral RAM Ring Buffers", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
+            Text("• Telemetry Persistence: Ephemeral RAM (Opt-In CSV -> Downloads)", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
+            if (state.loggingSession.isRecording) {
+                Text(
+                    text = "• CSV Logger: RECORDING ${state.loggingSession.activeRateHz} Hz (${CsvLogFormatter.formatDurationMmSs(state.loggingSession.elapsedMs)} · ${state.loggingSession.rowsWritten} rows)",
+                    style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.SignalRed),
+                )
+            }
             Text(
                 text = "• Active Power Profile: ${state.activeSensorChannels} sensors · GNSS ${if (state.isGnssActive) "ON" else "OFF"} · CHRE FIFO Batching${if (state.isPowerSaveMode) " · ECO" else ""}",
                 style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.AxisZ),

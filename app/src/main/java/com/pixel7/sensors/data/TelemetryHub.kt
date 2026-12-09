@@ -34,11 +34,12 @@ import kotlinx.coroutines.launch
  * Computes the union SensorSubscriptionProfile of:
  *   - Foreground Cockpit UI (null when app is in background)
  *   - Opt-in ROS Publisher Service (null when ROS publishing is stopped)
+ *   - Opt-in CSV Data Logger Service (null when logging is stopped)
  *
  * Benefits:
- *  1. Zero duplicate SensorManager / LocationManager registrations when both UI and ROS are active.
- *  2. Zero battery overhead when ROS is OFF: 100% identical tab-selective teardown on background.
- *  3. Seamless screen-off continuation: UI demand clears to null while ROS keeps only enabled topics alive.
+ *  1. Zero duplicate SensorManager / LocationManager registrations across concurrent consumers.
+ *  2. Zero battery overhead when background services are OFF: identical tab-selective teardown.
+ *  3. Seamless screen-off continuation: UI demand clears to null while active services keep needed streams alive.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TelemetryHub private constructor(context: Context) {
@@ -55,25 +56,22 @@ class TelemetryHub private constructor(context: Context) {
 
     private val uiProfileFlow = MutableStateFlow<SensorSubscriptionProfile?>(null)
     private val rosProfileFlow = MutableStateFlow<SensorSubscriptionProfile?>(null)
+    private val loggingProfileFlow = MutableStateFlow<SensorSubscriptionProfile?>(null)
     private val gnssRestartTrigger = MutableStateFlow(0)
 
     val mergedProfile: StateFlow<SensorSubscriptionProfile?> = combine(
         uiProfileFlow,
         rosProfileFlow,
-    ) { ui, ros ->
-        when {
-            ui == null && ros == null -> null
-            ui == null -> ros
-            ros == null -> ui
-            else -> ui.merge(ros)
-        }
+        loggingProfileFlow,
+    ) { ui, ros, log ->
+        listOfNotNull(ui, ros, log).reduceOrNull { acc, p -> acc.merge(p) }
     }
         .distinctUntilChanged()
         .stateIn(scope = scope, started = SharingStarted.Eagerly, initialValue = null)
 
     private val _rawSensors = MutableSharedFlow<RawSensorEvent>(
         replay = 0,
-        extraBufferCapacity = 128,
+        extraBufferCapacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val rawSensors: SharedFlow<RawSensorEvent> = _rawSensors.asSharedFlow()
@@ -135,6 +133,10 @@ class TelemetryHub private constructor(context: Context) {
 
     fun setRosProfile(profile: SensorSubscriptionProfile?) {
         rosProfileFlow.value = profile
+    }
+
+    fun setLoggingProfile(profile: SensorSubscriptionProfile?) {
+        loggingProfileFlow.value = profile
     }
 
     fun restartGnssIfNeeded() {

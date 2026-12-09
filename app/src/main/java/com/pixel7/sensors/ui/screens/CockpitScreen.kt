@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.pixel7.sensors.domain.logging.LoggingConfig
+import com.pixel7.sensors.domain.logging.SavedLogInfo
 import com.pixel7.sensors.domain.math.GnssMath
 import com.pixel7.sensors.domain.math.OrientationMath
 import com.pixel7.sensors.domain.model.EnvironmentSnapshot
@@ -31,6 +33,7 @@ import com.pixel7.sensors.domain.model.Vec3
 import com.pixel7.sensors.ui.components.ArtificialHorizon
 import com.pixel7.sensors.ui.components.CockpitCard
 import com.pixel7.sensors.ui.components.CompassRose
+import com.pixel7.sensors.ui.components.DataLoggerCard
 import com.pixel7.sensors.ui.components.StatusPill
 import com.pixel7.sensors.ui.theme.CockpitColors
 import com.pixel7.sensors.ui.theme.CockpitTextStyles
@@ -42,6 +45,14 @@ fun CockpitScreen(
     state: CockpitUiState,
     onCycleSpeedUnit: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onStartLogging: () -> Unit,
+    onStopLogging: () -> Unit,
+    onUpdateLoggingConfig: (LoggingConfig) -> Unit,
+    onOpenLoggingSettings: () -> Unit,
+    onShareSavedLog: (SavedLogInfo) -> Unit,
+    onSaveAsSavedLog: (SavedLogInfo) -> Unit,
+    onDismissSavedLog: () -> Unit,
+    onDismissLoggingError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val prefs = state.preferences
@@ -211,6 +222,22 @@ fun CockpitScreen(
             }
         }
 
+        // Row 2b: Synchronized Multi-Sensor CSV Data Logger
+        DataLoggerCard(
+            config = state.loggingConfig,
+            session = state.loggingSession,
+            hasFineLocationPermission = state.gnss.hasFinePermission,
+            onStartLogging = onStartLogging,
+            onStopLogging = onStopLogging,
+            onUpdateConfig = onUpdateLoggingConfig,
+            onOpenSettings = onOpenLoggingSettings,
+            onRequestLocationPermission = onRequestLocationPermission,
+            onShareSavedLog = onShareSavedLog,
+            onSaveAsSavedLog = onSaveAsSavedLog,
+            onDismissSavedLog = onDismissSavedLog,
+            onDismissError = onDismissLoggingError,
+        )
+
         // Row 3: IMU Summary + Barometer/Mag Summary
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -312,6 +339,14 @@ private fun CockpitScreenPreview() {
             ),
             onCycleSpeedUnit = {},
             onRequestLocationPermission = {},
+            onStartLogging = {},
+            onStopLogging = {},
+            onUpdateLoggingConfig = {},
+            onOpenLoggingSettings = {},
+            onShareSavedLog = {},
+            onSaveAsSavedLog = {},
+            onDismissSavedLog = {},
+            onDismissLoggingError = {},
         )
     }
 }

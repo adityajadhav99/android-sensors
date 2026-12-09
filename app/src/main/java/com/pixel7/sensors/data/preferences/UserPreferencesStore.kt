@@ -9,6 +9,9 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.pixel7.sensors.domain.logging.LoggingConfig
+import com.pixel7.sensors.domain.logging.LoggingRateHz
+import com.pixel7.sensors.domain.logging.LoggingSensorGroups
 import com.pixel7.sensors.domain.math.BarometerMath
 import com.pixel7.sensors.domain.math.RosClockMode
 import com.pixel7.sensors.domain.math.RosMountingPreset
@@ -81,6 +84,30 @@ class UserPreferencesStore(context: Context) {
                 tf = prefs[KEY_ROS_TOPIC_TF] ?: true,
             ),
         )
+    }
+
+    val loggingConfig: Flow<LoggingConfig> = dataStore.data.map { prefs ->
+        LoggingConfig(
+            rate = LoggingRateHz.fromHz(prefs[KEY_LOG_RATE_HZ] ?: LoggingRateHz.HZ_50.hz),
+            sensors = LoggingSensorGroups(
+                imu = prefs[KEY_LOG_IMU] ?: true,
+                gnss = prefs[KEY_LOG_GNSS] ?: true,
+                orientation = prefs[KEY_LOG_ORIENTATION] ?: true,
+                magnetometer = prefs[KEY_LOG_MAG] ?: true,
+                environment = prefs[KEY_LOG_ENV] ?: true,
+            ),
+        )
+    }
+
+    suspend fun saveLoggingConfig(config: LoggingConfig) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LOG_RATE_HZ] = config.rate.hz
+            prefs[KEY_LOG_IMU] = config.sensors.imu
+            prefs[KEY_LOG_GNSS] = config.sensors.gnss
+            prefs[KEY_LOG_ORIENTATION] = config.sensors.orientation
+            prefs[KEY_LOG_MAG] = config.sensors.magnetometer
+            prefs[KEY_LOG_ENV] = config.sensors.environment
+        }
     }
 
     suspend fun saveRosConfig(config: RosConfig) {
@@ -168,5 +195,12 @@ class UserPreferencesStore(context: Context) {
         private val KEY_ROS_TOPIC_LIGHT = booleanPreferencesKey("ros_topic_light")
         private val KEY_ROS_TOPIC_PROX = booleanPreferencesKey("ros_topic_prox")
         private val KEY_ROS_TOPIC_TF = booleanPreferencesKey("ros_topic_tf")
+
+        private val KEY_LOG_RATE_HZ = intPreferencesKey("log_rate_hz")
+        private val KEY_LOG_IMU = booleanPreferencesKey("log_imu")
+        private val KEY_LOG_GNSS = booleanPreferencesKey("log_gnss")
+        private val KEY_LOG_ORIENTATION = booleanPreferencesKey("log_orientation")
+        private val KEY_LOG_MAG = booleanPreferencesKey("log_mag")
+        private val KEY_LOG_ENV = booleanPreferencesKey("log_env")
     }
 }

@@ -128,5 +128,21 @@ class SensorProfilePolicyTest {
         assertTrue(merged.lowLatency)
         assertFalse(merged.gnss)
         assertFalse(merged.powerSaveMode)
+
+        val logProfile = com.pixel7.sensors.domain.logging.LoggingConfig(
+            rate = com.pixel7.sensors.domain.logging.LoggingRateHz.HZ_100,
+            sensors = com.pixel7.sensors.domain.logging.LoggingSensorGroups(
+                imu = false,
+                gnss = true,
+                orientation = false,
+                magnetometer = false,
+                environment = false,
+            ),
+        ).toSensorSubscriptionProfile(hasRotationVector = true)
+        val threeWay = listOfNotNull(uiProfile, rosProfile, logProfile).reduce { acc, p -> acc.merge(p) }
+        assertTrue(threeWay.barometer)
+        assertTrue(threeWay.gyroscope)
+        assertTrue(threeWay.gnss)
+        assertEquals(10_000, threeWay.imuSamplingPeriodUs)
     }
 }

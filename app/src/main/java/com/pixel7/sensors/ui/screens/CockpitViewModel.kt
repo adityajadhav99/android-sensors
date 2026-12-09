@@ -2,14 +2,20 @@ package com.pixel7.sensors.ui.screens
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pixel7.sensors.BuildConfig
 import com.pixel7.sensors.data.TelemetryHub
 import com.pixel7.sensors.data.location.RawGnssEvent
+import com.pixel7.sensors.data.logging.LogFileRepository
+import com.pixel7.sensors.data.logging.SensorLoggingRuntime
 import com.pixel7.sensors.data.preferences.UserPreferencesStore
 import com.pixel7.sensors.data.sensors.RawSensorEvent
+import com.pixel7.sensors.domain.logging.CsvLogFormatter
+import com.pixel7.sensors.domain.logging.LoggingConfig
+import com.pixel7.sensors.domain.logging.LoggingSessionState
 import com.pixel7.sensors.domain.math.AngleFilter
 import com.pixel7.sensors.domain.math.BarometerMath
 import com.pixel7.sensors.domain.math.FloatRingBuffer
@@ -49,6 +55,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class CockpitUiState(
     val orientation: OrientationSnapshot = OrientationSnapshot(),
@@ -66,6 +73,8 @@ data class CockpitUiState(
     val rosEnabled: Boolean = BuildConfig.ROS_ENABLED,
     val rosConfig: RosConfig = RosConfig(),
     val rosTelemetry: RosTelemetryStats = RosTelemetryStats(),
+    val loggingConfig: LoggingConfig = LoggingConfig(),
+    val loggingSession: LoggingSessionState = LoggingSessionState(),
 )
 
 /**
@@ -101,6 +110,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var latestPrefs = UserPreferences()
     private var latestRosConfig = RosConfig()
     private var latestRosTelemetry = RosTelemetryStats()
+    private var latestLoggingConfig = LoggingConfig()
+    private var latestLoggingSession = SensorLoggingRuntime.sessionState.value
     private var latestDisplayRotation = DisplayRotation.ROTATION_0
     private var latestRotationMatrix: FloatArray? = null
     private var latestHeadingAccuracyDeg: Float? = null
@@ -189,6 +200,24 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                         pressureHpa?.let { p ->
                             baroAltM = BarometerMath.isaAltitudeMeters(p, prefs.qnhHpa)
                         }
+                        stateDirty = true
+                    }
+                }
+            }
+
+            // 1b. Observe local CSV logger preferences and active logging runtime
+            launch {
+                prefsStore.loggingConfig.collect { logCfg ->
+                    synchronized(stateLock) {
+                        latestLoggingConfig = logCfg
+                        stateDirty = true
+                    }
+                }
+            }
+            launch {
+                SensorLoggingRuntime.sessionState.collect { session ->
+                    synchronized(stateLock) {
+                        latestLoggingSession = session
                         stateDirty = true
                     }
                 }
@@ -305,6 +334,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 isPowerSaveMode = powerManager.isPowerSaveMode,
                 rosEnabled = rosController.isSupported,
                 rosTelemetry = rosController.telemetryState.value,
+                loggingSession = SensorLoggingRuntime.sessionState.value,
                 gnss = GnssSnapshot(
                     hasFinePermission = gnssSource.hasFinePermission(),
                     hasCoarsePermission = gnssSource.hasCoarsePermission(),
@@ -600,6 +630,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             rosEnabled = rosController.isSupported,
             rosConfig = latestRosConfig,
             rosTelemetry = latestRosTelemetry,
+            loggingConfig = latestLoggingConfig,
+            loggingSession = latestLoggingSession,
         )
     }
 
@@ -645,6 +677,59 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     fun stopRosPublishing() {
         if (!rosController.isSupported) return
         rosController.stopPublishing(getApplication())
+    }
+
+    fun updateLoggingConfig(config: LoggingConfig) {
+        if (!config.sensors.anyEnabled) return
+        synchronized(stateLock) {
+            latestLoggingConfig = config
+            stateDirty = true
+        }
+        viewModelScope.launch { prefsStore.saveLoggingConfig(config) }
+    }
+
+    fun startLogging() {
+        val (cfg, qnh) = synchronized(stateLock) { latestLoggingConfig to latestPrefs.qnhHpa }
+        SensorLoggingRuntime.start(getApplication(), cfg, qnh)
+    }
+
+    fun stopLogging() {
+        SensorLoggingRuntime.stop(getApplication())
+    }
+
+    fun dismissSavedLogBanner() {
+        SensorLoggingRuntime.dismissSavedBanner()
+    }
+
+    fun dismissLoggingError() {
+        SensorLoggingRuntime.dismissError()
+    }
+
+    fun exportSavedLogToUri(destUri: Uri) {
+        val sourceUriString = synchronized(stateLock) {
+            latestLoggingSession.lastSavedLog?.contentUriString
+        } ?: SensorLoggingRuntime.sessionState.value.lastSavedLog?.contentUriString
+        if (sourceUriString.isNullOrBlank()) {
+            SensorLoggingRuntime.setExportNotice("No recorded CSV file available.")
+            return
+        }
+        val sourceUri = Uri.parse(sourceUriString)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    LogFileRepository.copyUriToDestination(getApplication(), sourceUri, destUri)
+                }
+            }
+            result.onSuccess { bytes ->
+                SensorLoggingRuntime.setExportNotice(
+                    "Saved copy (${CsvLogFormatter.formatByteSize(bytes)})",
+                )
+            }.onFailure { err ->
+                SensorLoggingRuntime.setExportNotice(
+                    "Save failed: ${err.message ?: "I/O error"}",
+                )
+            }
+        }
     }
 
     fun tareHorizon() {
