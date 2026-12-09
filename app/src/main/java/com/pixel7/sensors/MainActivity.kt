@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.os.Bundle
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.Speed
@@ -49,11 +51,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pixel7.sensors.domain.model.CockpitTab
 import com.pixel7.sensors.domain.model.CompassPostureMode
 import com.pixel7.sensors.domain.model.DisplayRotation
 import com.pixel7.sensors.domain.model.SpeedUnit
+import com.pixel7.sensors.domain.ros.RosConfig
+import com.pixel7.sensors.domain.ros.RosConnectionState
+import com.pixel7.sensors.ros.RosFeatureFactory
 import com.pixel7.sensors.ui.components.StatusPill
 import com.pixel7.sensors.ui.screens.CockpitScreen
 import com.pixel7.sensors.ui.screens.CockpitUiState
@@ -65,6 +72,7 @@ import com.pixel7.sensors.ui.screens.SensorsDiagnosticsScreen
 import com.pixel7.sensors.ui.theme.CockpitColors
 import com.pixel7.sensors.ui.theme.CockpitTextStyles
 import com.pixel7.sensors.ui.theme.Pixel7CockpitTheme
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -117,6 +125,13 @@ class MainActivity : ComponentActivity() {
                     viewModel.onLocationPermissionResult()
                 }
 
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) {
+                    // Proceed regardless: Foreground Service still runs cleanly even if notification is dismissed
+                    viewModel.startRosPublishing()
+                }
+
                 val requestLocationPermissions = {
                     permissionLauncher.launch(
                         arrayOf(
@@ -124,6 +139,19 @@ class MainActivity : ComponentActivity() {
                             Manifest.permission.ACCESS_COARSE_LOCATION,
                         ),
                     )
+                }
+
+                val startRosWithNotificationCheck = {
+                    if (uiState.rosEnabled &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        viewModel.startRosPublishing()
+                    }
                 }
 
                 Pixel7CockpitApp(
@@ -144,6 +172,9 @@ class MainActivity : ComponentActivity() {
                     onSetQnhHpa = viewModel::setQnhHpa,
                     onSyncQnhFromGnss = viewModel::syncQnhFromGnssAltitude,
                     onSetMaskCoordinates = viewModel::setMaskCoordinates,
+                    onUpdateRosConfig = viewModel::updateRosConfig,
+                    onStartRosPublishing = startRosWithNotificationCheck,
+                    onStopRosPublishing = viewModel::stopRosPublishing,
                 )
             }
         }
@@ -195,6 +226,7 @@ private fun CockpitTab.icon(): ImageVector = when (this) {
     CockpitTab.IMU -> Icons.Rounded.Timeline
     CockpitTab.GNSS -> Icons.Rounded.SatelliteAlt
     CockpitTab.SENSORS -> Icons.Rounded.Memory
+    CockpitTab.ROS -> Icons.Rounded.Hub
 }
 
 @Composable
@@ -216,9 +248,14 @@ private fun Pixel7CockpitApp(
     onSetQnhHpa: (Float) -> Unit,
     onSyncQnhFromGnss: () -> Unit,
     onSetMaskCoordinates: (Boolean) -> Unit,
+    onUpdateRosConfig: (RosConfig) -> Unit,
+    onStartRosPublishing: () -> Unit,
+    onStopRosPublishing: () -> Unit,
 ) {
+    val visibleTabs = CockpitTab.visibleTabs(state.rosEnabled)
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    val activeTab = CockpitTab.entries[selectedTabIndex]
+    val clampedIndex = selectedTabIndex.coerceIn(0, visibleTabs.lastIndex)
+    val activeTab = visibleTabs[clampedIndex]
 
     LaunchedEffect(activeTab) {
         onTabSelected(activeTab)
@@ -267,7 +304,28 @@ private fun Pixel7CockpitApp(
                             else -> CockpitColors.Amber
                         }
                         StatusPill(text = gnssText, accentColor = gnssColor)
-                        StatusPill(text = "AIRGAP", accentColor = CockpitColors.SuccessGreen)
+
+                        if (!state.rosEnabled) {
+                            StatusPill(text = "AIRGAP", accentColor = CockpitColors.SuccessGreen)
+                        } else {
+                            val rosTabIdx = visibleTabs.indexOf(CockpitTab.ROS)
+                            val (rosPillText, rosPillColor) = when (state.rosTelemetry.connectionState) {
+                                RosConnectionState.STREAMING ->
+                                    String.format(Locale.US, "ROS %.0fHz", state.rosTelemetry.totalHz) to CockpitColors.SuccessGreen
+                                RosConnectionState.CONNECTING, RosConnectionState.RECONNECTING ->
+                                    "ROS SYNC" to CockpitColors.Amber
+                                RosConnectionState.ERROR ->
+                                    "ROS ERR" to CockpitColors.SignalRed
+                                RosConnectionState.IDLE ->
+                                    "LAN-ONLY" to CockpitColors.AxisZ
+                            }
+                            StatusPill(
+                                text = rosPillText,
+                                accentColor = rosPillColor,
+                                onClick = { if (rosTabIdx >= 0) selectedTabIndex = rosTabIdx },
+                            )
+                        }
+
                         StatusPill(
                             text = if (state.preferences.keepScreenOn) "AWAKE" else "AUTO",
                             accentColor = if (state.preferences.keepScreenOn) CockpitColors.Amber else CockpitColors.TextSecondary,
@@ -282,16 +340,21 @@ private fun Pixel7CockpitApp(
             }
         },
         bottomBar = {
+            val navLabelStyle = if (visibleTabs.size > 5) {
+                CockpitTextStyles.TabularSmall.copy(fontSize = 10.sp)
+            } else {
+                CockpitTextStyles.TabularSmall
+            }
             NavigationBar(
                 containerColor = CockpitColors.SurfaceDark,
                 tonalElevation = 0.dp,
             ) {
-                CockpitTab.entries.forEachIndexed { idx, tab ->
+                visibleTabs.forEachIndexed { idx, tab ->
                     NavigationBarItem(
-                        selected = idx == selectedTabIndex,
+                        selected = idx == clampedIndex,
                         onClick = { selectedTabIndex = idx },
                         icon = { Icon(imageVector = tab.icon(), contentDescription = tab.label) },
-                        label = { Text(tab.label, style = CockpitTextStyles.TabularSmall) },
+                        label = { Text(tab.label, style = navLabelStyle, maxLines = 1, softWrap = false) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = CockpitColors.Amber,
                             selectedTextColor = CockpitColors.Amber,
@@ -346,6 +409,17 @@ private fun Pixel7CockpitApp(
                 state = state,
                 onSetQnhHpa = onSetQnhHpa,
                 onSyncQnhFromGnss = onSyncQnhFromGnss,
+                modifier = contentMod,
+            )
+
+            CockpitTab.ROS -> RosFeatureFactory.RosTabContent(
+                config = state.rosConfig,
+                telemetry = state.rosTelemetry,
+                hasFineLocationPermission = state.gnss.hasFinePermission,
+                onUpdateConfig = onUpdateRosConfig,
+                onStartPublishing = onStartRosPublishing,
+                onStopPublishing = onStopRosPublishing,
+                onRequestLocationPermission = onRequestLocationPermission,
                 modifier = contentMod,
             )
         }

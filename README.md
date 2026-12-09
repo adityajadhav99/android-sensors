@@ -6,13 +6,14 @@ This repository also includes the full **agentic engineering workflow** (`AGENTS
 
 ---
 
-## Key Features (5 OLED Instrument Tabs)
+## Key Features (Dual Flavor: `airgapped` & `robotics`)
 
 - **Cockpit HUD:** Real-time summary of heading (Magnetic / True North), Artificial Horizon attitude, GNSS ground speed & peak speed, 3-axis acceleration (`Ax, Ay, Az` & G-load), barometric altitude/variometer, and ambient magnetic field magnitude `|B|`.
 - **Compass & Magnetometer:** Heading-up rotating compass rose (`0°–359°`) with `TRUE N` / `MAG N` toggle (using offline `GeomagneticField` WMM declination), `AUTO` / `FLAT` / `UPRIGHT` sighting posture remapping to prevent gimbal lock, `(Bx, By, Bz)` in `µT`, magnetic dip angle, and ferromagnetic interference / Figure-8 calibration alerts when `|B|` leaves `20–75 µT`.
 - **IMU & Attitude Indicator:** Pixel 7 axis legend, Artificial Horizon / Inclinometer with one-tap **Tare** (compensates for the Pixel 7 rear camera visor tilt), 2D horizontal **G-Force friction circle** with peak-hold trail, and 5-second multi-channel oscilloscopes for both **Accelerometer** (`TOTAL` vs `LINEAR`) and **Gyroscope** (`°/s` vs `rad/s`).
 - **GNSS Speedometer & L1/L5 Skyplot:** Pure AOSP `LocationManager.GPS_PROVIDER` + `GnssStatus.Callback` speedometer (`km/h`, `mph`, `m/s`, `kn`) with Doppler accuracy bounds, stationary multipath drift clamping, course-over-ground gating, WGS84 altitude, optional masked coordinates, and a North-up polar multi-constellation satellite skyplot highlighting active **L1 + L5 dual-band** locks.
-- **Barometer, Environment & Diagnostics:** ISA barometric altimeter with local **QNH** slider and *"Sync to GNSS Altitude"* calibration, vertical speed variometer (`m/s`), ambient light (`lux`), proximity (`NEAR`/`FAR`), live power-profile status, air-gap verification summary, and full on-device hardware sensor inventory (`SensorManager.getSensorList`).
+- **Barometer, Environment & Diagnostics:** ISA barometric altimeter with local **QNH** slider and *"Sync to GNSS Altitude"* calibration, vertical speed variometer (`m/s`), ambient light (`lux`), proximity (`NEAR`/`FAR`), live power-profile status, security verification summary, and full on-device hardware sensor inventory (`SensorManager.getSensorList`).
+- **ROS 2 / ROS 1 Publisher (`robotics` flavor only, side-by-side installable):** Opt-in local-LAN & USB (`adb reverse`) `rosbridge_suite` WebSocket publisher (`ws://` / `wss://`) streaming up to 8 standard ROS topics (`/imu/data`, `/imu/mag`, `/gps/fix`, `/gps/vel`, `/baro/pressure`, `/env/illuminance`, `/env/proximity`, `/tf`) with REP-103 mounting presets, monotonic-anchored timestamps, strict RFC 1918/loopback `LanAddressPolicy` enforcement (public IPs hard-blocked), zero-duplication `TelemetryHub` stream sharing, and an opt-in Foreground Service for screen-off robot mounting.
 
 ---
 
@@ -81,17 +82,34 @@ sdk.dir=/path/to/your/Android/Sdk
 ### Verify, Build & Install
 
 ```bash
-# 1. Run static local-only security & layer-boundary audit
+# 1. Run flavor-aware static security & layer-boundary audit
 python .agents/skills/security-privacy-audit/scripts/audit_repo.py
 
-# 2. Run all 34 JVM unit tests, Android Lint, and build debug APK
-./gradlew testDebugUnitTest lintDebug assembleDebug
+# 2. Run ALL JVM unit tests, Android Lint, and build BOTH flavor APKs
+./gradlew testAirgappedDebugUnitTest testRoboticsDebugUnitTest lintAirgappedDebug lintRoboticsDebug assembleAirgappedDebug assembleRoboticsDebug
 
-# 3. Inspect compiled APK permissions (confirm zero INTERNET / background perms)
-aapt2 dump permissions app/build/outputs/apk/debug/app-debug.apk
+# 3. Inspect compiled APK permissions for BOTH flavors
+aapt2 dump permissions app/build/outputs/apk/airgapped/debug/app-airgapped-debug.apk
+aapt2 dump permissions app/build/outputs/apk/robotics/debug/app-robotics-debug.apk
 
-# 4. Install onto a USB-debugging Google Pixel 7
-./gradlew installDebug
+# 4. Install either flavor (or both side-by-side!) onto a USB-debugging Google Pixel 7
+./gradlew installAirgappedDebug
+./gradlew installRoboticsDebug
+```
+
+### ROS 2 Quick Start (`robotics` flavor)
+
+```bash
+# On your ROS 2 robot / workstation (Humble / Jazzy / Kilted):
+ros2 launch rosbridge_server rosbridge_websocket_launch.xml
+
+# Optional ultra-low-latency USB tunnel (set app host to 127.0.0.1:9090):
+adb reverse tcp:9090 tcp:9090
+
+# Inspect published Pixel 7 topics on ROS 2:
+ros2 topic list
+ros2 topic hz /pixel7/imu/data
+ros2 topic echo /pixel7/imu/data --once
 ```
 
 *(On Windows PowerShell, use `.\gradlew.bat` in place of `./gradlew`.)*

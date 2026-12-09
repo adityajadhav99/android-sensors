@@ -157,20 +157,43 @@ fun SensorsDiagnosticsScreen(
             }
         }
 
-        // Local-Only Air-Gap Security & Battery Optimization Card
+        // Security & Battery Optimization Card (flavor-accurate: Air-Gapped vs LAN-Only ROS)
         CockpitCard(
             modifier = Modifier.fillMaxWidth(),
-            borderColor = CockpitColors.SuccessGreen.copy(alpha = 0.5f),
+            borderColor = if (state.rosEnabled) {
+                CockpitColors.AxisZ.copy(alpha = 0.5f)
+            } else {
+                CockpitColors.SuccessGreen.copy(alpha = 0.5f)
+            },
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("LOCAL-ONLY SECURITY & POWER", style = CockpitTextStyles.LabelMicro.copy(color = CockpitColors.SuccessGreen))
-                StatusPill(text = "AIR-GAPPED", accentColor = CockpitColors.SuccessGreen)
+                Text(
+                    text = if (state.rosEnabled) "LAN-ONLY ROBOTICS SECURITY & POWER" else "LOCAL-ONLY SECURITY & POWER",
+                    style = CockpitTextStyles.LabelMicro.copy(
+                        color = if (state.rosEnabled) CockpitColors.AxisZ else CockpitColors.SuccessGreen,
+                    ),
+                )
+                StatusPill(
+                    text = if (state.rosEnabled) "LAN-ONLY ROS" else "AIR-GAPPED",
+                    accentColor = if (state.rosEnabled) CockpitColors.AxisZ else CockpitColors.SuccessGreen,
+                )
             }
-            Text("• Network / INTERNET Permission: ABSENT", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
+            if (state.rosEnabled) {
+                Text(
+                    text = "• Network Scope: RFC1918 / Loopback / .local ONLY (Public IPs Blocked)",
+                    style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary),
+                )
+                Text(
+                    text = "• ROS Publisher: ${state.rosTelemetry.connectionState.label} (${if (state.rosTelemetry.isForegroundServiceActive) "FGS Active" else "Opt-In Idle"})",
+                    style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary),
+                )
+            } else {
+                Text("• Network / INTERNET Permission: ABSENT", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
+            }
             Text("• Cloud Backup & Device Transfer: EXCLUDED", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
             Text("• Location Engine: Pure AOSP LocationManager", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
             Text("• Telemetry Persistence: Ephemeral RAM Ring Buffers", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))

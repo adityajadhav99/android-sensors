@@ -1,7 +1,8 @@
 package com.pixel7.sensors.domain.model
 
 /**
- * Top-level instrument tabs in the Pixel 7 Local Sensor Cockpit.
+ * Top-level instrument tabs in the Pixel 7 Sensor Cockpit.
+ * CockpitTab.ROS is exposed ONLY in the 'robotics' flavor; 'airgapped' shows the 5 core tabs.
  */
 enum class CockpitTab(val label: String, val title: String) {
     COCKPIT("Cockpit", "PIXEL 7 COCKPIT"),
@@ -9,10 +10,17 @@ enum class CockpitTab(val label: String, val title: String) {
     IMU("IMU", "IMU & ATTITUDE"),
     GNSS("GNSS", "GNSS & SKYPLOT"),
     SENSORS("Sensors", "BARO & DIAGNOSTICS"),
+    ROS("ROS", "ROS 2 PUBLISHER"),
+    ;
+
+    companion object {
+        fun visibleTabs(rosEnabled: Boolean): List<CockpitTab> =
+            if (rosEnabled) entries else entries.filter { it != ROS }
+    }
 }
 
 /**
- * Exact minimal set of hardware sensors & GNSS streams needed for the currently visible tab.
+ * Exact minimal set of hardware sensors & GNSS streams needed for active consumers.
  * Keeping unused subsystems powered off (especially BCM47765 GNSS and wake-up Proximity)
  * dramatically cuts Pixel 7 battery draw without sacrificing responsiveness.
  */
@@ -30,6 +38,8 @@ data class SensorSubscriptionProfile(
     val captureWaveforms: Boolean = false,
     val uiEmitIntervalMs: Long = 33L,
     val powerSaveMode: Boolean = false,
+    val imuSamplingPeriodUs: Int? = null,
+    val lowLatency: Boolean = false,
 ) {
     val activeSensorChannelCount: Int
         get() = listOf(
@@ -43,6 +53,40 @@ data class SensorSubscriptionProfile(
             light,
             proximity,
         ).count { it }
+
+    /**
+     * Computes the union hardware subscription profile across two concurrent consumers
+     * (e.g., Foreground Cockpit UI ∪ Active ROS Publisher) so Pixel 7 registers each
+     * hardware sensor at most ONCE.
+     */
+    fun merge(other: SensorSubscriptionProfile): SensorSubscriptionProfile {
+        val mergedImuPeriod = listOfNotNull(imuSamplingPeriodUs, other.imuSamplingPeriodUs)
+            .minOrNull()
+            ?.coerceAtLeast(MIN_SAFE_SAMPLING_PERIOD_US)
+
+        return SensorSubscriptionProfile(
+            rotationVector = rotationVector || other.rotationVector,
+            accelerometer = accelerometer || other.accelerometer,
+            linearAcceleration = linearAcceleration || other.linearAcceleration,
+            gravity = gravity || other.gravity,
+            gyroscope = gyroscope || other.gyroscope,
+            magnetometer = magnetometer || other.magnetometer,
+            barometer = barometer || other.barometer,
+            light = light || other.light,
+            proximity = proximity || other.proximity,
+            gnss = gnss || other.gnss,
+            captureWaveforms = captureWaveforms || other.captureWaveforms,
+            uiEmitIntervalMs = minOf(uiEmitIntervalMs, other.uiEmitIntervalMs),
+            powerSaveMode = powerSaveMode && other.powerSaveMode,
+            imuSamplingPeriodUs = mergedImuPeriod,
+            lowLatency = lowLatency || other.lowLatency,
+        )
+    }
+
+    companion object {
+        // Android 12+ 200 Hz cap floor (never requires HIGH_SAMPLING_RATE_SENSORS)
+        const val MIN_SAFE_SAMPLING_PERIOD_US: Int = 5_000
+    }
 }
 
 /**
@@ -98,6 +142,12 @@ object SensorProfilePolicy {
                 light = true,
                 proximity = true, // Wake-up proximity ONLY active while inspecting Sensors tab
                 uiEmitIntervalMs = 150L, // Baro 5 Hz, ALS/Prox 2 Hz
+            )
+
+            CockpitTab.ROS -> SensorSubscriptionProfile(
+                // ROS configuration screen itself requires zero sensors until publishing is toggled ON;
+                // active ROS topic subscriptions are unioned independently via TelemetryHub.
+                uiEmitIntervalMs = 250L,
             )
         }
 

@@ -18,6 +18,21 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    flavorDimensions += "mode"
+    productFlavors {
+        create("airgapped") {
+            dimension = "mode"
+            buildConfigField("boolean", "ROS_ENABLED", "false")
+        }
+        create("robotics") {
+            dimension = "mode"
+            applicationIdSuffix = ".robotics"
+            versionNameSuffix = "-ros"
+            buildConfigField("boolean", "ROS_ENABLED", "true")
+            resValue("string", "app_name", "Pixel 7 Cockpit ROS")
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"

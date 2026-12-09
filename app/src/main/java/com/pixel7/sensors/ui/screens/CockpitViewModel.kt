@@ -5,10 +5,10 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.pixel7.sensors.data.location.LocalGnssSource
+import com.pixel7.sensors.BuildConfig
+import com.pixel7.sensors.data.TelemetryHub
 import com.pixel7.sensors.data.location.RawGnssEvent
 import com.pixel7.sensors.data.preferences.UserPreferencesStore
-import com.pixel7.sensors.data.sensors.Pixel7SensorSource
 import com.pixel7.sensors.data.sensors.RawSensorEvent
 import com.pixel7.sensors.domain.math.AngleFilter
 import com.pixel7.sensors.domain.math.BarometerMath
@@ -34,8 +34,10 @@ import com.pixel7.sensors.domain.model.SpeedUnit
 import com.pixel7.sensors.domain.model.UserPreferences
 import com.pixel7.sensors.domain.model.Vec3
 import com.pixel7.sensors.domain.model.WaveformSnapshot
+import com.pixel7.sensors.domain.ros.RosConfig
+import com.pixel7.sensors.domain.ros.RosTelemetryStats
+import com.pixel7.sensors.ros.RosFeatureFactory
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,10 +45,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -64,44 +63,44 @@ data class CockpitUiState(
     val activeSensorChannels: Int = 0,
     val isGnssActive: Boolean = false,
     val isPowerSaveMode: Boolean = false,
+    val rosEnabled: Boolean = BuildConfig.ROS_ENABLED,
+    val rosConfig: RosConfig = RosConfig(),
+    val rosTelemetry: RosTelemetryStats = RosTelemetryStats(),
 )
 
 /**
  * Battery-optimized unidirectional telemetry ViewModel for Google Pixel 7 (panther).
  *
- * Optimizations:
- *  1. Tab-aware selective sensor & GNSS activation (shuts off Broadcom BCM47765 GNSS on
- *     IMU/Sensors/cached-Compass tabs and wake-up Proximity everywhere except Sensors tab).
- *  2. Hardware CHRE FIFO batching via Pixel7SensorSource.
- *  3. Dirty-flag gated adaptive UI emission (~40-45 Hz on motion screens, 5-7 Hz on GNSS/Sensors).
- *  4. Waveform & G-trail lists materialized ONLY while viewing the IMU tab (zero wasted allocs).
- *  5. Automatic Battery Saver mode (PowerManager.isPowerSaveMode) rate scaling.
- *  6. SharingStarted.WhileSubscribed(0) unregisters 100% of hardware listeners on background.
+ * Shares hardware streams with optional ROS publishing via [TelemetryHub] so each physical
+ * sensor and AOSP GNSS listener is registered at most once, while still tearing down 100% of
+ * UI-driven subscriptions immediately on background (SharingStarted.WhileSubscribed(0)).
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class CockpitViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val sensorSource = Pixel7SensorSource(application)
-    private val gnssSource = LocalGnssSource(application)
+    private val telemetryHub = TelemetryHub.getInstance(application)
+    private val gnssSource = telemetryHub.gnssSource
     private val prefsStore = UserPreferencesStore(application)
+    private val rosController = RosFeatureFactory.controller
     private val powerManager = application.getSystemService(Context.POWER_SERVICE) as PowerManager
 
-    private val availability = sensorSource.checkAvailability()
-    private val hardwareNames = sensorSource.readHardwareNames()
-    private val inventory: List<HardwareSensorInfo> = sensorSource.getHardwareSensorInventory()
+    private val availability = telemetryHub.availability
+    private val hardwareNames = telemetryHub.hardwareNames
+    private val inventory: List<HardwareSensorInfo> = telemetryHub.hardwareInventory
 
     private val activeTabFlow = MutableStateFlow(CockpitTab.COCKPIT)
     private val displayRotationFlow = MutableStateFlow(DisplayRotation.ROTATION_0)
     private val powerSaveModeFlow = MutableStateFlow(powerManager.isPowerSaveMode)
     private val hasCachedDeclinationFlow = MutableStateFlow(false)
-    private val gnssRestartTrigger = MutableStateFlow(0)
 
     private val stateLock = Any()
 
     // Mutable high-rate telemetry accumulator (ephemeral RAM only, guarded by stateLock)
     private var stateDirty = true
     private var activeProfile = SensorSubscriptionProfile()
+    private var effectiveMergedProfile: SensorSubscriptionProfile? = null
     private var latestPrefs = UserPreferences()
+    private var latestRosConfig = RosConfig()
+    private var latestRosTelemetry = RosTelemetryStats()
     private var latestDisplayRotation = DisplayRotation.ROTATION_0
     private var latestRotationMatrix: FloatArray? = null
     private var latestHeadingAccuracyDeg: Float? = null
@@ -173,87 +172,127 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }.distinctUntilChanged()
 
     val uiState: StateFlow<CockpitUiState> = channelFlow {
-        // 1. Observe local UI preferences
-        launch {
-            prefsStore.preferences.collect { prefs ->
-                synchronized(stateLock) {
-                    latestPrefs = prefs
-                    pressureHpa?.let { p ->
-                        baroAltM = BarometerMath.isaAltitudeMeters(p, prefs.qnhHpa)
+        try {
+            // Hydrate latest GNSS fix/satellites if TelemetryHub was already running for ROS FGS
+            synchronized(stateLock) {
+                gpsProviderEnabled = gnssSource.isGpsProviderEnabled()
+                telemetryHub.latestGnssFix?.let { handleGnssEvent(it) }
+                telemetryHub.latestGnssSatellites?.let { handleGnssEvent(it) }
+                stateDirty = true
+            }
+
+            // 1. Observe local UI preferences
+            launch {
+                prefsStore.preferences.collect { prefs ->
+                    synchronized(stateLock) {
+                        latestPrefs = prefs
+                        pressureHpa?.let { p ->
+                            baroAltM = BarometerMath.isaAltitudeMeters(p, prefs.qnhHpa)
+                        }
+                        stateDirty = true
                     }
-                    stateDirty = true
                 }
             }
-        }
 
-        // 2. Observe display rotation changes
-        launch {
-            displayRotationFlow.collect { rot ->
-                synchronized(stateLock) {
-                    latestDisplayRotation = rot
-                    stateDirty = true
+            // 2. Observe local ROS endpoint/topic preferences (robotics flavor)
+            if (rosController.isSupported) {
+                launch {
+                    prefsStore.rosConfig.collect { rosCfg ->
+                        synchronized(stateLock) {
+                            latestRosConfig = rosCfg
+                            stateDirty = true
+                        }
+                    }
+                }
+                launch {
+                    rosController.telemetryState.collect { rosStats ->
+                        synchronized(stateLock) {
+                            latestRosTelemetry = rosStats
+                            stateDirty = true
+                        }
+                    }
                 }
             }
-        }
 
-        // 3. Observe tab-selective Pixel 7 sensors (switches cleanly when tab or ECO mode changes)
-        launch {
-            subscriptionProfileFlow.flatMapLatest { profile ->
-                synchronized(stateLock) {
-                    activeProfile = profile
-                    stateDirty = true
-                }
-                sensorSource.observeSensors(profile)
-            }.collect { event ->
-                synchronized(stateLock) {
-                    handleSensorEvent(event)
-                    stateDirty = true
+            // 3. Observe display rotation changes
+            launch {
+                displayRotationFlow.collect { rot ->
+                    synchronized(stateLock) {
+                        latestDisplayRotation = rot
+                        stateDirty = true
+                    }
                 }
             }
-        }
 
-        // 4. Observe AOSP local GNSS ONLY when the active tab profile requires it
-        launch {
-            combine(
-                subscriptionProfileFlow.map { it.gnss }.distinctUntilChanged(),
-                gnssRestartTrigger,
-            ) { needGnss, _ -> needGnss }
-                .flatMapLatest { needGnss ->
-                    synchronized(stateLock) { stateDirty = true }
-                    if (needGnss) gnssSource.observeGnss() else emptyFlow()
+            // 4. Push foreground tab profile demand to shared TelemetryHub
+            launch {
+                subscriptionProfileFlow.collect { profile ->
+                    synchronized(stateLock) {
+                        activeProfile = profile
+                        stateDirty = true
+                    }
+                    telemetryHub.setUiProfile(profile)
                 }
-                .collect { event ->
+            }
+
+            // 5. Track actual merged hardware profile (UI ∪ ROS) for Diagnostics display
+            launch {
+                telemetryHub.mergedProfile.collect { merged ->
+                    synchronized(stateLock) {
+                        effectiveMergedProfile = merged
+                        stateDirty = true
+                    }
+                }
+            }
+
+            // 6. Collect shared hardware sensor stream from TelemetryHub
+            launch {
+                telemetryHub.rawSensors.collect { event ->
+                    synchronized(stateLock) {
+                        handleSensorEvent(event)
+                        stateDirty = true
+                    }
+                }
+            }
+
+            // 7. Collect shared AOSP GNSS stream from TelemetryHub
+            launch {
+                telemetryHub.rawGnss.collect { event ->
                     synchronized(stateLock) {
                         handleGnssEvent(event)
                         stateDirty = true
                     }
                 }
-        }
+            }
 
-        // 5. Adaptive dirty-gated UI emission (zero wasted recompositions on static ticks)
-        var imuStrideCounter = 0
-        while (isActive) {
-            val intervalMs = synchronized(stateLock) { activeProfile.uiEmitIntervalMs }
-            delay(intervalMs)
+            // 8. Adaptive dirty-gated UI emission (zero wasted recompositions on static ticks)
+            var imuStrideCounter = 0
+            while (isActive) {
+                val intervalMs = synchronized(stateLock) { activeProfile.uiEmitIntervalMs }
+                delay(intervalMs)
 
-            val snapshot = synchronized(stateLock) {
-                if (activeProfile.captureWaveforms) {
-                    imuStrideCounter++
-                    if (imuStrideCounter % 2 == 0) {
-                        appendTelemetryBuffers()
-                        stateDirty = true
+                val snapshot = synchronized(stateLock) {
+                    if (activeProfile.captureWaveforms) {
+                        imuStrideCounter++
+                        if (imuStrideCounter % 2 == 0) {
+                            appendTelemetryBuffers()
+                            stateDirty = true
+                        }
+                    }
+                    if (!stateDirty) {
+                        null
+                    } else {
+                        stateDirty = false
+                        buildUiSnapshot()
                     }
                 }
-                if (!stateDirty) {
-                    null
-                } else {
-                    stateDirty = false
-                    buildUiSnapshot()
+                if (snapshot != null) {
+                    send(snapshot)
                 }
             }
-            if (snapshot != null) {
-                send(snapshot)
-            }
+        } finally {
+            // Immediately release UI sensor demand on background (ROS FGS unaffected if active)
+            telemetryHub.setUiProfile(null)
         }
     }
         .flowOn(Dispatchers.Default)
@@ -264,6 +303,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 hardwareNames = hardwareNames,
                 hardwareInventory = inventory,
                 isPowerSaveMode = powerManager.isPowerSaveMode,
+                rosEnabled = rosController.isSupported,
+                rosTelemetry = rosController.telemetryState.value,
                 gnss = GnssSnapshot(
                     hasFinePermission = gnssSource.hasFinePermission(),
                     hasCoarsePermission = gnssSource.hasCoarsePermission(),
@@ -452,7 +493,6 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             MagneticMath.computeDipAngleDeg(OrientationMath.transformToWorld(r, magVec))
         }
 
-        // Only allocate waveform & G-trail lists when actively rendering the IMU tab
         val captureWaveforms = activeProfile.captureWaveforms
         val accelWave = if (captureWaveforms) {
             WaveformSnapshot(accelXBuf.toOrderedList(), accelYBuf.toOrderedList(), accelZBuf.toOrderedList())
@@ -475,6 +515,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         val proxMax = proximityMaxCm ?: 5f
         val proxDist = proximityCm
         val isNear = proxDist != null && proxDist < proxMax
+        val reportedProfile = effectiveMergedProfile ?: activeProfile
 
         return CockpitUiState(
             orientation = OrientationSnapshot(
@@ -553,9 +594,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             displayRotation = latestDisplayRotation,
             hardwareNames = hardwareNames,
             hardwareInventory = inventory,
-            activeSensorChannels = activeProfile.activeSensorChannelCount,
-            isGnssActive = activeProfile.gnss && gnssSource.hasFinePermission(),
+            activeSensorChannels = reportedProfile.activeSensorChannelCount,
+            isGnssActive = reportedProfile.gnss && gnssSource.hasFinePermission(),
             isPowerSaveMode = activeProfile.powerSaveMode,
+            rosEnabled = rosController.isSupported,
+            rosConfig = latestRosConfig,
+            rosTelemetry = latestRosTelemetry,
         )
     }
 
@@ -574,7 +618,33 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onLocationPermissionResult() {
-        gnssRestartTrigger.value += 1
+        telemetryHub.restartGnssIfNeeded()
+        if (rosController.isSupported) {
+            val cfg = synchronized(stateLock) { latestRosConfig }
+            rosController.updateConfigWhileRunning(getApplication(), cfg)
+        }
+        synchronized(stateLock) { stateDirty = true }
+    }
+
+    fun updateRosConfig(config: RosConfig) {
+        if (!rosController.isSupported) return
+        synchronized(stateLock) {
+            latestRosConfig = config
+            stateDirty = true
+        }
+        rosController.updateConfigWhileRunning(getApplication(), config)
+        viewModelScope.launch { prefsStore.saveRosConfig(config) }
+    }
+
+    fun startRosPublishing() {
+        if (!rosController.isSupported) return
+        val cfg = synchronized(stateLock) { latestRosConfig }
+        rosController.startPublishing(getApplication(), cfg)
+    }
+
+    fun stopRosPublishing() {
+        if (!rosController.isSupported) return
+        rosController.stopPublishing(getApplication())
     }
 
     fun tareHorizon() {

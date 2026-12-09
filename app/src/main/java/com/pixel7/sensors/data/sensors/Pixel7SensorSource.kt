@@ -51,10 +51,10 @@ data class SensorHardwareAvailability(
 /**
  * Hardware SensorManager adapter optimized for Google Pixel 7 (panther):
  *   - Supports both LSM6DSV / LSM6DSR 6-axis IMU & ICP20100 / ICP10101 barometer revisions
- *   - Tab-aware selective registration: powers ONLY sensors needed for the visible screen
+ *   - Profile-driven selective registration: powers ONLY sensors needed by active consumers
  *   - Hardware FIFO batching (maxReportLatencyUs > 0) leverages Tensor G2 Context Hub (CHRE)
- *     to cut AP wakeups while honoring the Android 12+ <= 200 Hz rate cap
- *   - Automatically halves polling rates when Android Battery Saver mode is active
+ *     in normal UI viewing, and switches to lowLatency (0 us report latency) when ROS streaming
+ *   - Strictly honors the Android 12+ <= 200 Hz rate cap (samplingPeriodUs >= 5_000 us)
  *   - Unregisters 100% of listeners immediately when collection stops
  */
 class Pixel7SensorSource(context: Context) {
@@ -93,11 +93,17 @@ class Pixel7SensorSource(context: Context) {
         val handler = Handler(handlerThread.looper)
 
         val ecoScale = if (profile.powerSaveMode) 2 else 1
-        val rotPeriodUs = PERIOD_ROT_VEC_US * ecoScale
-        val imuPeriodUs = PERIOD_IMU_US * ecoScale
+        val requestedImuPeriodUs = profile.imuSamplingPeriodUs
+            ?.coerceAtLeast(SensorSubscriptionProfile.MIN_SAFE_SAMPLING_PERIOD_US)
+
+        val imuPeriodUs = (requestedImuPeriodUs ?: PERIOD_IMU_US) * ecoScale
+        val rotPeriodUs = minOf(PERIOD_ROT_VEC_US * ecoScale, imuPeriodUs)
+            .coerceAtLeast(SensorSubscriptionProfile.MIN_SAFE_SAMPLING_PERIOD_US)
         val magPeriodUs = PERIOD_MAG_US * ecoScale
         val baroPeriodUs = PERIOD_BARO_US * ecoScale
         val envPeriodUs = PERIOD_ENV_US * ecoScale
+
+        fun batchLatency(periodUs: Int): Int = if (profile.lowLatency) 0 else periodUs
 
         val rotVec = if (profile.rotationVector) sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) else null
         val accel = if (profile.accelerometer) sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
@@ -198,17 +204,15 @@ class Pixel7SensorSource(context: Context) {
             }
         }
 
-        // Leverage Pixel 7 CHRE hardware FIFO batching (maxReportLatencyUs = samplingPeriodUs)
-        // to minimize Tensor G2 AP wakeups while staying well under the 200 Hz Android 12+ rate cap.
-        rotVec?.let { sensorManager.registerListener(listener, it, rotPeriodUs, rotPeriodUs, handler) }
-        accel?.let { sensorManager.registerListener(listener, it, imuPeriodUs, imuPeriodUs, handler) }
-        linearAccel?.let { sensorManager.registerListener(listener, it, imuPeriodUs, imuPeriodUs, handler) }
-        gravity?.let { sensorManager.registerListener(listener, it, imuPeriodUs, imuPeriodUs, handler) }
-        gyro?.let { sensorManager.registerListener(listener, it, imuPeriodUs, imuPeriodUs, handler) }
-        mag?.let { sensorManager.registerListener(listener, it, magPeriodUs, magPeriodUs, handler) }
-        pressure?.let { sensorManager.registerListener(listener, it, baroPeriodUs, baroPeriodUs, handler) }
-        light?.let { sensorManager.registerListener(listener, it, envPeriodUs, envPeriodUs, handler) }
-        proximity?.let { sensorManager.registerListener(listener, it, envPeriodUs, envPeriodUs, handler) }
+        rotVec?.let { sensorManager.registerListener(listener, it, rotPeriodUs, batchLatency(rotPeriodUs), handler) }
+        accel?.let { sensorManager.registerListener(listener, it, imuPeriodUs, batchLatency(imuPeriodUs), handler) }
+        linearAccel?.let { sensorManager.registerListener(listener, it, imuPeriodUs, batchLatency(imuPeriodUs), handler) }
+        gravity?.let { sensorManager.registerListener(listener, it, imuPeriodUs, batchLatency(imuPeriodUs), handler) }
+        gyro?.let { sensorManager.registerListener(listener, it, imuPeriodUs, batchLatency(imuPeriodUs), handler) }
+        mag?.let { sensorManager.registerListener(listener, it, magPeriodUs, batchLatency(magPeriodUs), handler) }
+        pressure?.let { sensorManager.registerListener(listener, it, baroPeriodUs, batchLatency(baroPeriodUs), handler) }
+        light?.let { sensorManager.registerListener(listener, it, envPeriodUs, batchLatency(envPeriodUs), handler) }
+        proximity?.let { sensorManager.registerListener(listener, it, envPeriodUs, batchLatency(envPeriodUs), handler) }
 
         awaitClose {
             sensorManager.unregisterListener(listener)

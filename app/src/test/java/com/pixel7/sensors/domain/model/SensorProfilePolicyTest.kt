@@ -83,4 +83,50 @@ class SensorProfilePolicyTest {
         assertTrue(eco.powerSaveMode)
         assertEquals(normal.uiEmitIntervalMs * 2L, eco.uiEmitIntervalMs)
     }
+
+    @Test
+    fun `visibleTabs hides ROS tab in airgapped flavor and exposes it in robotics flavor`() {
+        val airgappedTabs = CockpitTab.visibleTabs(rosEnabled = false)
+        val roboticsTabs = CockpitTab.visibleTabs(rosEnabled = true)
+        assertEquals(5, airgappedTabs.size)
+        assertFalse(CockpitTab.ROS in airgappedTabs)
+        assertEquals(6, roboticsTabs.size)
+        assertTrue(CockpitTab.ROS in roboticsTabs)
+    }
+
+    @Test
+    fun `profile merge computes exact hardware union and enforces 200Hz floor`() {
+        val uiProfile = SensorSubscriptionProfile(
+            barometer = true,
+            uiEmitIntervalMs = 150L,
+            powerSaveMode = true,
+        )
+        val rosProfile = com.pixel7.sensors.domain.ros.RosConfig(
+            imuRateHz = 100,
+            topics = com.pixel7.sensors.domain.ros.RosTopicConfig(
+                imuData = true,
+                imuMag = false,
+                gpsFix = false,
+                gpsVel = false,
+                baroPressure = false,
+                envIlluminance = false,
+                envProximity = false,
+                tf = true,
+            ),
+        ).toSensorSubscriptionProfile(hasRotationVector = true)
+
+        assertFalse(rosProfile.gnss)
+        assertFalse(rosProfile.proximity)
+        assertTrue(rosProfile.rotationVector)
+        assertTrue(rosProfile.accelerometer)
+        assertTrue(rosProfile.gyroscope)
+        assertTrue((rosProfile.imuSamplingPeriodUs ?: 0) >= SensorSubscriptionProfile.MIN_SAFE_SAMPLING_PERIOD_US)
+
+        val merged = uiProfile.merge(rosProfile)
+        assertTrue(merged.barometer)
+        assertTrue(merged.gyroscope)
+        assertTrue(merged.lowLatency)
+        assertFalse(merged.gnss)
+        assertFalse(merged.powerSaveMode)
+    }
 }

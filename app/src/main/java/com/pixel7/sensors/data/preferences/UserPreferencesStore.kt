@@ -6,12 +6,18 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pixel7.sensors.domain.math.BarometerMath
+import com.pixel7.sensors.domain.math.RosClockMode
+import com.pixel7.sensors.domain.math.RosMountingPreset
 import com.pixel7.sensors.domain.model.CompassPostureMode
 import com.pixel7.sensors.domain.model.SpeedUnit
 import com.pixel7.sensors.domain.model.UserPreferences
+import com.pixel7.sensors.domain.ros.RosConfig
+import com.pixel7.sensors.domain.ros.RosProtocolVersion
+import com.pixel7.sensors.domain.ros.RosTopicConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,8 +26,9 @@ private val Context.userPreferencesDataStore: DataStore<Preferences> by preferen
 )
 
 /**
- * Local-only DataStore persisting non-sensitive UI display preferences exclusively
- * (units, QNH calibration, True/Mag North toggle, awake flag). Never persists GPS trails.
+ * Local-only DataStore persisting non-sensitive UI & ROS endpoint preferences exclusively
+ * (units, QNH calibration, True/Mag North toggle, awake flag, ROS LAN target/topic toggles).
+ * Never persists GPS coordinates or sensor trails, and excluded from cloud backup/device transfer.
  */
 class UserPreferencesStore(context: Context) {
 
@@ -42,6 +49,62 @@ class UserPreferencesStore(context: Context) {
             keepScreenOn = prefs[KEY_KEEP_SCREEN_ON] ?: false,
             maskCoordinates = prefs[KEY_MASK_COORDINATES] ?: true,
         )
+    }
+
+    val rosConfig: Flow<RosConfig> = dataStore.data.map { prefs ->
+        RosConfig(
+            host = prefs[KEY_ROS_HOST] ?: "127.0.0.1",
+            port = prefs[KEY_ROS_PORT] ?: 9090,
+            useTls = prefs[KEY_ROS_USE_TLS] ?: false,
+            allowCgnatVpn = prefs[KEY_ROS_ALLOW_CGNAT] ?: false,
+            protocolVersion = prefs[KEY_ROS_PROTOCOL]?.let { name ->
+                RosProtocolVersion.entries.firstOrNull { it.name == name }
+            } ?: RosProtocolVersion.ROS2,
+            namespace = prefs[KEY_ROS_NAMESPACE] ?: "/pixel7",
+            frameId = prefs[KEY_ROS_FRAME_ID] ?: "pixel7_imu_link",
+            tfParentFrameId = prefs[KEY_ROS_TF_PARENT] ?: "odom",
+            mountingPreset = prefs[KEY_ROS_MOUNTING]?.let { name ->
+                RosMountingPreset.entries.firstOrNull { it.name == name }
+            } ?: RosMountingPreset.REP103_FLAT_TOP_FORWARD,
+            clockMode = prefs[KEY_ROS_CLOCK_MODE]?.let { name ->
+                RosClockMode.entries.firstOrNull { it.name == name }
+            } ?: RosClockMode.EPOCH_ANCHORED,
+            imuRateHz = (prefs[KEY_ROS_IMU_RATE_HZ] ?: 50).coerceIn(5, 100),
+            topics = RosTopicConfig(
+                imuData = prefs[KEY_ROS_TOPIC_IMU] ?: true,
+                imuMag = prefs[KEY_ROS_TOPIC_MAG] ?: true,
+                gpsFix = prefs[KEY_ROS_TOPIC_GPS_FIX] ?: false,
+                gpsVel = prefs[KEY_ROS_TOPIC_GPS_VEL] ?: false,
+                baroPressure = prefs[KEY_ROS_TOPIC_BARO] ?: true,
+                envIlluminance = prefs[KEY_ROS_TOPIC_LIGHT] ?: false,
+                envProximity = prefs[KEY_ROS_TOPIC_PROX] ?: false,
+                tf = prefs[KEY_ROS_TOPIC_TF] ?: true,
+            ),
+        )
+    }
+
+    suspend fun saveRosConfig(config: RosConfig) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ROS_HOST] = config.host.trim()
+            prefs[KEY_ROS_PORT] = config.port.coerceIn(1, 65535)
+            prefs[KEY_ROS_USE_TLS] = config.useTls
+            prefs[KEY_ROS_ALLOW_CGNAT] = config.allowCgnatVpn
+            prefs[KEY_ROS_PROTOCOL] = config.protocolVersion.name
+            prefs[KEY_ROS_NAMESPACE] = config.namespace.trim()
+            prefs[KEY_ROS_FRAME_ID] = config.frameId.trim().ifEmpty { "pixel7_imu_link" }
+            prefs[KEY_ROS_TF_PARENT] = config.tfParentFrameId.trim().ifEmpty { "odom" }
+            prefs[KEY_ROS_MOUNTING] = config.mountingPreset.name
+            prefs[KEY_ROS_CLOCK_MODE] = config.clockMode.name
+            prefs[KEY_ROS_IMU_RATE_HZ] = config.sanitizedImuRateHz
+            prefs[KEY_ROS_TOPIC_IMU] = config.topics.imuData
+            prefs[KEY_ROS_TOPIC_MAG] = config.topics.imuMag
+            prefs[KEY_ROS_TOPIC_GPS_FIX] = config.topics.gpsFix
+            prefs[KEY_ROS_TOPIC_GPS_VEL] = config.topics.gpsVel
+            prefs[KEY_ROS_TOPIC_BARO] = config.topics.baroPressure
+            prefs[KEY_ROS_TOPIC_LIGHT] = config.topics.envIlluminance
+            prefs[KEY_ROS_TOPIC_PROX] = config.topics.envProximity
+            prefs[KEY_ROS_TOPIC_TF] = config.topics.tf
+        }
     }
 
     suspend fun setSpeedUnit(unit: SpeedUnit) {
@@ -85,5 +148,25 @@ class UserPreferencesStore(context: Context) {
         private val KEY_QNH_HPA = floatPreferencesKey("qnh_hpa")
         private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         private val KEY_MASK_COORDINATES = booleanPreferencesKey("mask_coordinates")
+
+        private val KEY_ROS_HOST = stringPreferencesKey("ros_host")
+        private val KEY_ROS_PORT = intPreferencesKey("ros_port")
+        private val KEY_ROS_USE_TLS = booleanPreferencesKey("ros_use_tls")
+        private val KEY_ROS_ALLOW_CGNAT = booleanPreferencesKey("ros_allow_cgnat")
+        private val KEY_ROS_PROTOCOL = stringPreferencesKey("ros_protocol")
+        private val KEY_ROS_NAMESPACE = stringPreferencesKey("ros_namespace")
+        private val KEY_ROS_FRAME_ID = stringPreferencesKey("ros_frame_id")
+        private val KEY_ROS_TF_PARENT = stringPreferencesKey("ros_tf_parent")
+        private val KEY_ROS_MOUNTING = stringPreferencesKey("ros_mounting")
+        private val KEY_ROS_CLOCK_MODE = stringPreferencesKey("ros_clock_mode")
+        private val KEY_ROS_IMU_RATE_HZ = intPreferencesKey("ros_imu_rate_hz")
+        private val KEY_ROS_TOPIC_IMU = booleanPreferencesKey("ros_topic_imu")
+        private val KEY_ROS_TOPIC_MAG = booleanPreferencesKey("ros_topic_mag")
+        private val KEY_ROS_TOPIC_GPS_FIX = booleanPreferencesKey("ros_topic_gps_fix")
+        private val KEY_ROS_TOPIC_GPS_VEL = booleanPreferencesKey("ros_topic_gps_vel")
+        private val KEY_ROS_TOPIC_BARO = booleanPreferencesKey("ros_topic_baro")
+        private val KEY_ROS_TOPIC_LIGHT = booleanPreferencesKey("ros_topic_light")
+        private val KEY_ROS_TOPIC_PROX = booleanPreferencesKey("ros_topic_prox")
+        private val KEY_ROS_TOPIC_TF = booleanPreferencesKey("ros_topic_tf")
     }
 }

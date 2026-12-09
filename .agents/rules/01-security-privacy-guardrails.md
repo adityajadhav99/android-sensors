@@ -4,18 +4,23 @@ This app is a **personal, strictly local-only sensor cockpit** for a Google Pixe
 
 ---
 
-## 1. Zero-Network Air-Gap Policy
+## 1. Dual-Flavor Network Policy (`airgapped` vs `robotics`)
 
-- **No Network Permissions:** `AndroidManifest.xml` (including the final **merged** manifest across all dependencies) MUST NOT contain:
-  - `android.permission.INTERNET`
-  - `android.permission.ACCESS_NETWORK_STATE`
-  - `android.permission.ACCESS_WIFI_STATE`
-  - `android.permission.CHANGE_WIFI_STATE`
-  - `android.permission.CHANGE_NETWORK_STATE`
-  - `android.permission.BLUETOOTH`, `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `BLUETOOTH_ADVERTISE`
-  - `android.permission.NFC`
-- **No Network or Web Libraries:** Do NOT add `OkHttp`, `Retrofit`, `Ktor` client, `Volley`, `Cronet`, `WebView`, or raw `java.net.Socket` / `HttpURLConnection` usage.
-- **No Cleartext Traffic:** Always set `android:usesCleartextTraffic="false"` on `<application>` as defense-in-depth.
+- **`airgapped` Flavor & `app/src/main/` (100% Zero-Network Air-Gap):**
+  - `app/src/main/AndroidManifest.xml`, `app/src/airgapped/`, and `merged_manifests/airgapped*` MUST NOT contain:
+    - `android.permission.INTERNET`
+    - `android.permission.ACCESS_NETWORK_STATE`
+    - `android.permission.ACCESS_WIFI_STATE`
+    - `android.permission.CHANGE_WIFI_STATE`
+    - `android.permission.CHANGE_NETWORK_STATE`
+    - `android.permission.FOREGROUND_SERVICE*`
+    - `android.permission.BLUETOOTH*`, `android.permission.NFC`
+- **`robotics` Flavor (`app/src/robotics/` ONLY — Local-LAN & USB-Loopback Only):**
+  - Permitted ONLY in `app/src/robotics/AndroidManifest.xml`: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS`.
+  - Raw `java.net.Socket` / `SSLSocket` is permitted ONLY inside `app/src/robotics/java/com/pixel7/sensors/data/ros/` and MUST enforce `LanAddressPolicy` (loopback `127.0.0.0/8`, RFC 1918 private LAN, link-local, IPv6 ULA, `*.local` mDNS, plus post-DNS IP byte validation) to hard-block all public internet IPs.
+  - `RosPublisherService` MUST set `android:exported="false"` and run ONLY on explicit user start.
+- **No Third-Party HTTP or Web Libraries (BOTH Flavors):** Do NOT add `OkHttp`, `Retrofit`, `Ktor` client, `Volley`, `Cronet`, `WebView`, `HttpURLConnection`, `ServerSocket`, or `DatagramSocket`.
+- **No Cleartext Manifest Weakening (BOTH Flavors):** Always keep `android:usesCleartextTraffic="false"` on `<application>` as defense-in-depth.
 
 ---
 

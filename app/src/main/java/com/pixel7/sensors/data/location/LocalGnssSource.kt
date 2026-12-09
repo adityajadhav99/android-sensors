@@ -14,6 +14,7 @@ import com.pixel7.sensors.domain.math.GnssMath
 import com.pixel7.sensors.domain.model.FrequencyBand
 import com.pixel7.sensors.domain.model.GnssConstellation
 import com.pixel7.sensors.domain.model.SatelliteInfo
+import com.pixel7.sensors.domain.ros.RosBridgeJsonSerializer
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -33,6 +34,8 @@ sealed interface RawGnssEvent {
         val latitudeDeg: Double,
         val longitudeDeg: Double,
         val declinationDeg: Float?,
+        val elapsedRealtimeNanos: Long = 0L,
+        val serviceBitmask: Int = RosBridgeJsonSerializer.NAVSAT_SERVICE_GPS,
     ) : RawGnssEvent
 
     data class SatellitesUpdate(
@@ -78,6 +81,7 @@ class LocalGnssSource(context: Context) {
 
         var lastDeclinationLocation: Location? = null
         var cachedDeclinationDeg: Float? = null
+        var latestServiceBitmask: Int = RosBridgeJsonSerializer.NAVSAT_SERVICE_GPS
 
         val locationListener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
@@ -114,6 +118,8 @@ class LocalGnssSource(context: Context) {
                         latitudeDeg = location.latitude,
                         longitudeDeg = location.longitude,
                         declinationDeg = cachedDeclinationDeg,
+                        elapsedRealtimeNanos = location.elapsedRealtimeNanos,
+                        serviceBitmask = latestServiceBitmask,
                     ),
                 )
             }
@@ -137,9 +143,20 @@ class LocalGnssSource(context: Context) {
                 val list = ArrayList<SatelliteInfo>(count)
                 var used = 0
                 var hasL5 = false
+                var serviceMask = 0
                 for (i in 0 until count) {
                     val usedInFix = status.usedInFix(i)
-                    if (usedInFix) used++
+                    val constellation = mapConstellation(status.getConstellationType(i))
+                    if (usedInFix) {
+                        used++
+                        serviceMask = serviceMask or when (constellation) {
+                            GnssConstellation.GPS -> RosBridgeJsonSerializer.NAVSAT_SERVICE_GPS
+                            GnssConstellation.GLONASS -> RosBridgeJsonSerializer.NAVSAT_SERVICE_GLONASS
+                            GnssConstellation.BEIDOU -> RosBridgeJsonSerializer.NAVSAT_SERVICE_COMPASS
+                            GnssConstellation.GALILEO -> RosBridgeJsonSerializer.NAVSAT_SERVICE_GALILEO
+                            else -> 0
+                        }
+                    }
                     val carrierHz = if (status.hasCarrierFrequencyHz(i)) {
                         status.getCarrierFrequencyHz(i)
                     } else {
@@ -151,7 +168,7 @@ class LocalGnssSource(context: Context) {
                     }
                     list.add(
                         SatelliteInfo(
-                            constellation = mapConstellation(status.getConstellationType(i)),
+                            constellation = constellation,
                             svid = status.getSvid(i),
                             azimuthDeg = status.getAzimuthDegrees(i),
                             elevationDeg = status.getElevationDegrees(i),
@@ -161,6 +178,9 @@ class LocalGnssSource(context: Context) {
                             carrierFrequencyMhz = carrierHz?.div(1_000_000f),
                         ),
                     )
+                }
+                if (serviceMask != 0) {
+                    latestServiceBitmask = serviceMask
                 }
                 trySend(
                     RawGnssEvent.SatellitesUpdate(

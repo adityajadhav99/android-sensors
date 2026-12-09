@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """
-Static Security, Privacy, and Guardrail Auditor for Pixel 7 Local Sensor Cockpit.
+Static Security, Privacy, and Guardrail Auditor for Pixel 7 Sensor Cockpit (Dual-Flavor).
 Zero external dependencies (Python 3.9+ stdlib only).
+
+Enforces:
+  - Strict 100% zero-network air-gap on app/src/main, app/src/airgapped, and merged airgapped manifests.
+  - Strict LAN-only & opt-in Foreground Service scope on app/src/robotics and merged robotics manifests.
+  - Pure-Kotlin domain/math/ and domain/ros/ boundaries (zero android.* imports).
+  - Mandatory LanAddressPolicy enforcement in robotics WebSocket transport.
 
 Exit codes:
   0 = Pass (zero errors; warnings may be printed)
@@ -48,16 +54,27 @@ FORBIDDEN_PERMISSIONS = {
     "android.permission.SYSTEM_ALERT_WINDOW",
 }
 
+# Permitted ONLY in robotics flavor manifests (never in main or airgapped!)
+ROBOTICS_ALLOWED_PERMISSIONS = {
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+    "android.permission.POST_NOTIFICATIONS",
+}
+
 GATED_PERMISSIONS = {
     "android.permission.HIGH_SAMPLING_RATE_SENSORS",
     "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.FOREGROUND_SERVICE_LOCATION",
 }
 
 FORBIDDEN_GRADLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"play-services-location", re.I), "Google Play Services Location is banned; use AOSP LocationManager"),
     (re.compile(r"play-services-(maps|analytics|ads|measurement)", re.I), "Google Play Services cloud/ads SDK is banned"),
-    (re.compile(r"com\.google\.firebase|firebase-(analytics|crashlytics|perf|messaging)", re.I), "Firebase SDK is banned in local-only app"),
+    (re.compile(r"com\.google\.firebase|firebase-(analytics|crashlytics|perf|messaging)", re.I), "Firebase SDK is banned"),
     (re.compile(r"com\.squareup\.okhttp|okhttp3", re.I), "OkHttp networking library is banned"),
     (re.compile(r"com\.squareup\.retrofit|retrofit2", re.I), "Retrofit networking library is banned"),
     (re.compile(r"io\.ktor[:.]ktor-client", re.I), "Ktor HTTP client is banned"),
@@ -65,15 +82,17 @@ FORBIDDEN_GRADLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"io\.sentry|com\.mixpanel|com\.amplitude|com\.bugsnag|com\.appsflyer|com\.datadoghq", re.I), "Third-party telemetry/analytics SDK is banned"),
 ]
 
-FORBIDDEN_CODE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+ALWAYS_FORBIDDEN_CODE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bFusedLocationProviderClient\b|\bLocationServices\.getFusedLocationProviderClient\b"), "Use AOSP LocationManager instead of FusedLocationProviderClient"),
-    (re.compile(r"\bHttpURLConnection\b|\bHttpsURLConnection\b|\bjava\.net\.Socket\b|\bjava\.net\.ServerSocket\b|\bjava\.net\.DatagramSocket\b"), "Network sockets/HTTP APIs are forbidden in local-only app"),
+    (re.compile(r"\bHttpURLConnection\b|\bHttpsURLConnection\b|\bjava\.net\.ServerSocket\b|\bjava\.net\.DatagramSocket\b"), "HTTP clients and raw server/UDP sockets are forbidden"),
     (re.compile(r"\bimport\s+(okhttp3|retrofit2|io\.ktor\.client|com\.android\.volley|com\.google\.firebase)\b"), "Network/cloud SDK imports are forbidden"),
-    (re.compile(r"\bandroid\.webkit\.WebView\b"), "WebView is forbidden in local-only app"),
+    (re.compile(r"\bandroid\.webkit\.WebView\b"), "WebView is forbidden"),
     (re.compile(r"\bSensor\.TYPE_ORIENTATION\b"), "Deprecated Sensor.TYPE_ORIENTATION is forbidden; use TYPE_ROTATION_VECTOR or getRotationMatrix"),
     (re.compile(r"\bdefaultDisplay\b|\bgetDefaultDisplay\s*\("), "Deprecated Display API is forbidden; use context.display?.rotation"),
     (re.compile(r"\bSensorManager\.SENSOR_DELAY_FASTEST\b"), "SENSOR_DELAY_FASTEST violates Android 12+ 200 Hz rate cap; use explicit microsecond samplingPeriodUs >= 5000"),
 ]
+
+SOCKET_CODE_PATTERN = re.compile(r"\bjava\.net\.Socket\b")
 
 SENSITIVE_LOG_PATTERN = re.compile(
     r"\b(?:Log\.[dview]|println)\s*\([^)]*(?:\blatitude\b|\blongitude\b|\blat\s*=|\blon\s*=|\blng\s*=)",
@@ -98,6 +117,15 @@ def strip_c_style_comments(text: str) -> str:
     return text
 
 
+def is_robotics_manifest(rel_posix: str) -> bool:
+    norm = f"/{rel_posix}"
+    return (
+        "/src/robotics/" in norm
+        or "/merged_manifests/robotics" in norm
+        or "/merged_manifest/robotics" in norm
+    )
+
+
 def iter_project_files(root: Path) -> Iterable[Path]:
     for path in root.rglob("*"):
         if not path.is_file():
@@ -107,7 +135,8 @@ def iter_project_files(root: Path) -> Iterable[Path]:
             continue
         # Skip build outputs EXCEPT merged manifests (which we explicitly audit!)
         if "build" in rel_parts and not (
-            path.name == "AndroidManifest.xml" and "merged_manifests" in rel_parts
+            path.name == "AndroidManifest.xml"
+            and ("merged_manifests" in rel_parts or "merged_manifest" in rel_parts)
         ):
             continue
         yield path
@@ -115,7 +144,11 @@ def iter_project_files(root: Path) -> Iterable[Path]:
 
 def audit_manifest(path: Path, root: Path, findings: list[Finding]) -> None:
     rel = str(path.relative_to(root))
-    is_merged = "merged_manifests" in path.parts
+    rel_posix = path.relative_to(root).as_posix()
+    is_merged = "merged_manifests" in path.parts or "merged_manifest" in path.parts
+    is_robotics = is_robotics_manifest(rel_posix)
+    is_flavor_overlay = ("/src/robotics/" in f"/{rel_posix}") or ("/src/airgapped/" in f"/{rel_posix}")
+
     try:
         tree = ET.parse(path)
         manifest = tree.getroot()
@@ -126,27 +159,41 @@ def audit_manifest(path: Path, root: Path, findings: list[Finding]) -> None:
     for perm in manifest.findall("uses-permission") + manifest.findall("uses-permission-sdk-23"):
         name = perm.attrib.get(f"{ANDROID_NS}name", "")
         if name in FORBIDDEN_PERMISSIONS:
+            if is_robotics and name in ROBOTICS_ALLOWED_PERMISSIONS:
+                continue
             findings.append(Finding("ERROR", rel, "FORBIDDEN_PERMISSION", f"Forbidden permission declared: {name}"))
         elif name in GATED_PERMISSIONS:
+            if is_robotics and name in ROBOTICS_ALLOWED_PERMISSIONS:
+                continue
             findings.append(Finding("WARN", rel, "GATED_PERMISSION", f"Gated permission requires explicit approval: {name}"))
 
     app = manifest.find("application")
-    if app is not None and not is_merged:
+    if app is not None:
         allow_backup = app.attrib.get(f"{ANDROID_NS}allowBackup")
-        if allow_backup != "false":
-            findings.append(Finding("ERROR", rel, "BACKUP_ENABLED", f'android:allowBackup must be "false" (found: {allow_backup!r})'))
-
         cleartext = app.attrib.get(f"{ANDROID_NS}usesCleartextTraffic")
-        if cleartext != "false":
-            findings.append(Finding("ERROR", rel, "CLEARTEXT_UNSET", f'android:usesCleartextTraffic must be "false" (found: {cleartext!r})'))
 
-        if f"{ANDROID_NS}dataExtractionRules" not in app.attrib:
-            findings.append(Finding("ERROR", rel, "MISSING_EXTRACTION_RULES", "android:dataExtractionRules must be configured on <application>"))
+        if is_flavor_overlay:
+            # Overlay manifests inherit hardened attributes from main; forbid weakening them.
+            if allow_backup == "true":
+                findings.append(Finding("ERROR", rel, "BACKUP_ENABLED", 'Flavor manifest must not set android:allowBackup="true"'))
+            if cleartext == "true":
+                findings.append(Finding("ERROR", rel, "CLEARTEXT_ENABLED", 'Flavor manifest must not set android:usesCleartextTraffic="true"'))
+        else:
+            # Main and merged manifests MUST explicitly carry all backup/cleartext/extraction hardening.
+            if allow_backup != "false":
+                findings.append(Finding("ERROR", rel, "BACKUP_ENABLED", f'android:allowBackup must be "false" (found: {allow_backup!r})'))
+            if cleartext != "false":
+                findings.append(Finding("ERROR", rel, "CLEARTEXT_UNSET", f'android:usesCleartextTraffic must be "false" (found: {cleartext!r})'))
+            if f"{ANDROID_NS}dataExtractionRules" not in app.attrib:
+                findings.append(Finding("ERROR", rel, "MISSING_EXTRACTION_RULES", "android:dataExtractionRules must be configured on <application>"))
 
         for tag in ("activity", "activity-alias", "service", "receiver", "provider"):
             for comp in app.findall(tag):
                 exported = comp.attrib.get(f"{ANDROID_NS}exported")
                 comp_name = comp.attrib.get(f"{ANDROID_NS}name", tag)
+                if is_merged and not comp_name.startswith((".", "com.pixel7.sensors")):
+                    # Merged manifests include AndroidX tooling/profileinstaller receivers in debug builds
+                    continue
                 has_launcher = False
                 for intent_filter in comp.findall("intent-filter"):
                     actions = {a.attrib.get(f"{ANDROID_NS}name") for a in intent_filter.findall("action")}
@@ -154,7 +201,7 @@ def audit_manifest(path: Path, root: Path, findings: list[Finding]) -> None:
                     if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in cats:
                         has_launcher = True
                 if exported == "true" and not has_launcher:
-                    findings.append(Finding("ERROR", rel, "EXPORTED_COMPONENT", f"Non-launcher component {comp_name} has android:exported=\"true\""))
+                    findings.append(Finding("ERROR", rel, "EXPORTED_COMPONENT", f'Non-launcher component {comp_name} has android:exported="true"'))
 
 
 def audit_data_extraction_rules(path: Path, root: Path, findings: list[Finding]) -> None:
@@ -190,17 +237,40 @@ def audit_gradle_file(path: Path, root: Path, findings: list[Finding]) -> None:
 def audit_source_file(path: Path, root: Path, findings: list[Finding]) -> None:
     rel = str(path.relative_to(root))
     rel_posix = path.relative_to(root).as_posix()
+    norm = f"/{rel_posix}"
     raw = path.read_text(encoding="utf-8", errors="replace")
     cleaned = strip_c_style_comments(raw)
 
-    is_test = "/src/test/" in rel_posix or "/src/androidTest/" in rel_posix
+    is_test = "/src/test/" in norm or "/src/androidTest/" in norm
+    is_robotics_ros_data = "/src/robotics/" in norm and "/data/ros/" in norm
 
-    for pattern, msg in FORBIDDEN_CODE_PATTERNS:
+    for pattern, msg in ALWAYS_FORBIDDEN_CODE_PATTERNS:
         if pattern.search(cleaned):
             findings.append(Finding("ERROR", rel, "FORBIDDEN_API", msg))
 
-    if "/domain/math/" in rel_posix and re.search(r"^\s*import\s+android\.", cleaned, re.M):
-        findings.append(Finding("ERROR", rel, "DOMAIN_BOUNDARY", "domain/math/ must be pure Kotlin with zero android.* imports"))
+    if SOCKET_CODE_PATTERN.search(cleaned) and not is_robotics_ros_data:
+        findings.append(
+            Finding(
+                "ERROR",
+                rel,
+                "FORBIDDEN_SOCKET_SCOPE",
+                "java.net.Socket is forbidden outside app/src/robotics/.../data/ros/",
+            )
+        )
+
+    if is_robotics_ros_data and SOCKET_CODE_PATTERN.search(cleaned):
+        if "LanAddressPolicy" not in cleaned:
+            findings.append(
+                Finding(
+                    "ERROR",
+                    rel,
+                    "MISSING_LAN_POLICY",
+                    "Robotics socket client must enforce LanAddressPolicy before connecting",
+                )
+            )
+
+    if ("/domain/math/" in norm or "/domain/ros/" in norm) and re.search(r"^\s*import\s+android\.", cleaned, re.M):
+        findings.append(Finding("ERROR", rel, "DOMAIN_BOUNDARY", "domain/math/ and domain/ros/ must be pure Kotlin with zero android.* imports"))
 
     if not is_test and SENSITIVE_LOG_PATTERN.search(cleaned):
         findings.append(Finding("WARN", rel, "SENSITIVE_LOG", "Possible raw GPS coordinate logging detected; ensure BuildConfig.DEBUG gating and redaction"))
@@ -229,7 +299,7 @@ def run_audit(root: Path) -> tuple[list[Finding], int]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit Pixel 7 Sensor Cockpit for local-only security compliance.")
+    parser = argparse.ArgumentParser(description="Audit Pixel 7 Sensor Cockpit (airgapped & robotics flavors) for security compliance.")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root directory")
     args = parser.parse_args()
 
