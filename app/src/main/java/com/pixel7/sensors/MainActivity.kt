@@ -21,15 +21,22 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Memory
@@ -38,10 +45,8 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,7 +63,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pixel7.sensors.data.logging.LogFileRepository
+import com.pixel7.sensors.data.logging.StoredLogFile
 import com.pixel7.sensors.domain.logging.CsvLogFormatter
+import com.pixel7.sensors.domain.logging.LogFileFormat
 import com.pixel7.sensors.domain.logging.LoggingConfig
 import com.pixel7.sensors.domain.logging.SavedLogInfo
 import com.pixel7.sensors.domain.model.CockpitTab
@@ -77,6 +84,7 @@ import com.pixel7.sensors.ui.screens.CockpitViewModel
 import com.pixel7.sensors.ui.screens.CompassScreen
 import com.pixel7.sensors.ui.screens.GnssScreen
 import com.pixel7.sensors.ui.screens.ImuScreen
+import com.pixel7.sensors.ui.screens.LogAnalyzerScreen
 import com.pixel7.sensors.ui.screens.SensorsDiagnosticsScreen
 import com.pixel7.sensors.ui.theme.CockpitColors
 import com.pixel7.sensors.ui.theme.CockpitTextStyles
@@ -149,10 +157,26 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val saveAsCsvLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.CreateDocument("text/csv"),
+                    contract = ActivityResultContracts.CreateDocument(LogFileFormat.CSV.mimeType),
                 ) { destUri ->
                     if (destUri != null) {
                         viewModel.exportSavedLogToUri(destUri)
+                    }
+                }
+
+                val saveAsXlsxLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument(LogFileFormat.XLSX.mimeType),
+                ) { destUri ->
+                    if (destUri != null) {
+                        viewModel.exportSavedLogToUri(destUri)
+                    }
+                }
+
+                val openLogFileLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument(),
+                ) { selectedUri ->
+                    if (selectedUri != null) {
+                        viewModel.loadLogForAnalysis(selectedUri)
                     }
                 }
 
@@ -196,6 +220,7 @@ class MainActivity : ComponentActivity() {
                             context = this@MainActivity,
                             contentUri = Uri.parse(saved.contentUriString),
                             displayName = saved.displayName,
+                            mimeType = saved.mimeType,
                         )
                         startActivity(intent)
                     }
@@ -203,7 +228,26 @@ class MainActivity : ComponentActivity() {
 
                 val saveAsSavedLog: (SavedLogInfo) -> Unit = { saved ->
                     runCatching {
-                        saveAsCsvLauncher.launch(saved.displayName)
+                        if (saved.format == LogFileFormat.XLSX) {
+                            saveAsXlsxLauncher.launch(saved.displayName)
+                        } else {
+                            saveAsCsvLauncher.launch(saved.displayName)
+                        }
+                    }
+                }
+
+                val openLogPicker: () -> Unit = {
+                    runCatching {
+                        openLogFileLauncher.launch(
+                            arrayOf(
+                                LogFileFormat.XLSX.mimeType,
+                                LogFileFormat.CSV.mimeType,
+                                "text/comma-separated-values",
+                                "text/plain",
+                                "application/vnd.ms-excel",
+                                "application/octet-stream",
+                            ),
+                        )
                     }
                 }
 
@@ -231,10 +275,17 @@ class MainActivity : ComponentActivity() {
                     onStartLogging = startLoggingWithNotificationCheck,
                     onStopLogging = viewModel::stopLogging,
                     onUpdateLoggingConfig = viewModel::updateLoggingConfig,
+                    onAnalyzeSavedLog = { saved ->
+                        viewModel.loadLogForAnalysis(Uri.parse(saved.contentUriString), saved.displayName)
+                    },
                     onShareSavedLog = shareSavedLog,
                     onSaveAsSavedLog = saveAsSavedLog,
                     onDismissSavedLog = viewModel::dismissSavedLogBanner,
                     onDismissLoggingError = viewModel::dismissLoggingError,
+                    onOpenLogPicker = openLogPicker,
+                    onRefreshRecentLogs = viewModel::refreshRecentLogs,
+                    onSelectRecentLog = { file -> viewModel.loadLogForAnalysis(file.uri, file.displayName) },
+                    onClearAnalyzerError = viewModel::clearAnalyzerError,
                 )
             }
         }
@@ -286,6 +337,7 @@ private fun CockpitTab.icon(): ImageVector = when (this) {
     CockpitTab.IMU -> Icons.Rounded.Timeline
     CockpitTab.GNSS -> Icons.Rounded.SatelliteAlt
     CockpitTab.SENSORS -> Icons.Rounded.Memory
+    CockpitTab.ANALYZE -> Icons.Rounded.Analytics
     CockpitTab.ROS -> Icons.Rounded.Hub
 }
 
@@ -314,10 +366,15 @@ private fun Pixel7CockpitApp(
     onStartLogging: () -> Unit,
     onStopLogging: () -> Unit,
     onUpdateLoggingConfig: (LoggingConfig) -> Unit,
+    onAnalyzeSavedLog: (SavedLogInfo) -> Unit,
     onShareSavedLog: (SavedLogInfo) -> Unit,
     onSaveAsSavedLog: (SavedLogInfo) -> Unit,
     onDismissSavedLog: () -> Unit,
     onDismissLoggingError: () -> Unit,
+    onOpenLogPicker: () -> Unit,
+    onRefreshRecentLogs: () -> Unit,
+    onSelectRecentLog: (StoredLogFile) -> Unit,
+    onClearAnalyzerError: () -> Unit,
 ) {
     val visibleTabs = CockpitTab.visibleTabs(state.rosEnabled)
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -431,31 +488,11 @@ private fun Pixel7CockpitApp(
             }
         },
         bottomBar = {
-            val navLabelStyle = if (visibleTabs.size > 5) {
-                CockpitTextStyles.TabularSmall.copy(fontSize = 10.sp)
-            } else {
-                CockpitTextStyles.TabularSmall
-            }
-            NavigationBar(
-                containerColor = CockpitColors.SurfaceDark,
-                tonalElevation = 0.dp,
-            ) {
-                visibleTabs.forEachIndexed { idx, tab ->
-                    NavigationBarItem(
-                        selected = idx == clampedIndex,
-                        onClick = { selectedTabIndex = idx },
-                        icon = { Icon(imageVector = tab.icon(), contentDescription = tab.label) },
-                        label = { Text(tab.label, style = navLabelStyle, maxLines = 1, softWrap = false) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = CockpitColors.Amber,
-                            selectedTextColor = CockpitColors.Amber,
-                            unselectedIconColor = CockpitColors.TextSecondary,
-                            unselectedTextColor = CockpitColors.TextSecondary,
-                            indicatorColor = CockpitColors.Amber.copy(alpha = 0.14f),
-                        ),
-                    )
-                }
-            }
+            CockpitBottomBar(
+                tabs = visibleTabs,
+                selectedIndex = clampedIndex,
+                onSelectIndex = { selectedTabIndex = it },
+            )
         },
     ) { innerPadding ->
         val contentMod = Modifier
@@ -471,6 +508,11 @@ private fun Pixel7CockpitApp(
                 onStopLogging = onStopLogging,
                 onUpdateLoggingConfig = onUpdateLoggingConfig,
                 onOpenLoggingSettings = { showLoggerSettingsSheet = true },
+                onAnalyzeSavedLog = { saved ->
+                    onAnalyzeSavedLog(saved)
+                    val analyzeIdx = visibleTabs.indexOf(CockpitTab.ANALYZE)
+                    if (analyzeIdx >= 0) selectedTabIndex = analyzeIdx
+                },
                 onShareSavedLog = onShareSavedLog,
                 onSaveAsSavedLog = onSaveAsSavedLog,
                 onDismissSavedLog = onDismissSavedLog,
@@ -511,6 +553,18 @@ private fun Pixel7CockpitApp(
                 modifier = contentMod,
             )
 
+            CockpitTab.ANALYZE -> LogAnalyzerScreen(
+                analyzer = state.analyzer,
+                speedUnit = state.preferences.speedUnit,
+                gyroInDegrees = state.preferences.gyroInDegrees,
+                maskCoordinates = state.preferences.maskCoordinates,
+                onOpenFilePicker = onOpenLogPicker,
+                onRefreshRecentLogs = onRefreshRecentLogs,
+                onSelectRecentLog = onSelectRecentLog,
+                onClearError = onClearAnalyzerError,
+                modifier = contentMod,
+            )
+
             CockpitTab.ROS -> RosFeatureFactory.RosTabContent(
                 config = state.rosConfig,
                 telemetry = state.rosTelemetry,
@@ -531,5 +585,68 @@ private fun Pixel7CockpitApp(
             onUpdateConfig = onUpdateLoggingConfig,
             onDismiss = { showLoggerSettingsSheet = false },
         )
+    }
+}
+
+@Composable
+private fun CockpitBottomBar(
+    tabs: List<CockpitTab>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+) {
+    Surface(
+        color = CockpitColors.SurfaceDark,
+        tonalElevation = 0.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = CockpitColors.CardBorder)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEachIndexed { idx, tab ->
+                    val selected = idx == selectedIndex
+                    val tint = if (selected) CockpitColors.Amber else CockpitColors.TextSecondary
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectIndex(idx) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) CockpitColors.Amber.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent,
+                                )
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = tab.icon(),
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Text(
+                            text = tab.label,
+                            style = CockpitTextStyles.TabularSmall.copy(
+                                fontSize = if (tabs.size > 6) 9.5.sp else 10.sp,
+                                color = tint,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

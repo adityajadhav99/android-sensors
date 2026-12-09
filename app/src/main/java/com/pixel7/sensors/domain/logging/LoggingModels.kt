@@ -3,7 +3,33 @@ package com.pixel7.sensors.domain.logging
 import com.pixel7.sensors.domain.model.SensorSubscriptionProfile
 
 /**
- * Supported fixed-timestep CSV sampling frequencies (all <= 100 Hz, strictly honoring
+ * Output file formats supported by the local sensor data logger and offline analyzer.
+ */
+enum class LogFileFormat(
+    val extension: String,
+    val mimeType: String,
+    val label: String,
+) {
+    XLSX(
+        extension = "xlsx",
+        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        label = "XLSX",
+    ),
+    CSV(
+        extension = "csv",
+        mimeType = "text/csv",
+        label = "CSV",
+    ),
+    ;
+
+    companion object {
+        fun fromName(name: String?): LogFileFormat =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: XLSX
+    }
+}
+
+/**
+ * Supported fixed-timestep CSV/XLSX sampling frequencies (all <= 100 Hz, strictly honoring
  * Android 12+ 200 Hz hardware rate cap without requiring HIGH_SAMPLING_RATE_SENSORS).
  */
 enum class LoggingRateHz(val hz: Int, val label: String) {
@@ -51,6 +77,7 @@ data class LoggingSensorGroups(
  * User-configurable CSV logger settings persisted locally in Jetpack DataStore.
  */
 data class LoggingConfig(
+    val format: LogFileFormat = LogFileFormat.XLSX,
     val rate: LoggingRateHz = LoggingRateHz.HZ_50,
     val sensors: LoggingSensorGroups = LoggingSensorGroups(),
 ) {
@@ -102,12 +129,15 @@ data class SavedLogInfo(
     val bytesWritten: Long,
     val durationMs: Long,
     val rateHz: Int,
+    val format: LogFileFormat = LogFileFormat.CSV,
+    val mimeType: String = format.mimeType,
 )
 
 data class LoggingSessionState(
     val status: LoggingStatus = LoggingStatus.IDLE,
     val activeFileName: String? = null,
     val activeRateHz: Int = 50,
+    val activeFormat: LogFileFormat = LogFileFormat.XLSX,
     val elapsedMs: Long = 0L,
     val rowsWritten: Long = 0L,
     val bytesWritten: Long = 0L,

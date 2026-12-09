@@ -88,10 +88,25 @@ class SensorProfilePolicyTest {
     fun `visibleTabs hides ROS tab in airgapped flavor and exposes it in robotics flavor`() {
         val airgappedTabs = CockpitTab.visibleTabs(rosEnabled = false)
         val roboticsTabs = CockpitTab.visibleTabs(rosEnabled = true)
-        assertEquals(5, airgappedTabs.size)
+        assertEquals(6, airgappedTabs.size)
         assertFalse(CockpitTab.ROS in airgappedTabs)
-        assertEquals(6, roboticsTabs.size)
+        assertTrue(CockpitTab.ANALYZE in airgappedTabs)
+        assertEquals(7, roboticsTabs.size)
         assertTrue(CockpitTab.ROS in roboticsTabs)
+        assertTrue(CockpitTab.ANALYZE in roboticsTabs)
+    }
+
+    @Test
+    fun `Analyze tab powers off all live hardware sensors and GNSS`() {
+        val profile = SensorProfilePolicy.profileFor(
+            tab = CockpitTab.ANALYZE,
+            hasRotationVector = true,
+            hasCachedDeclination = true,
+            powerSaveMode = false,
+        )
+        assertEquals(0, profile.activeSensorChannelCount)
+        assertFalse(profile.gnss)
+        assertFalse(profile.proximity)
     }
 
     @Test

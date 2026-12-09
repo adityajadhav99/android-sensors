@@ -153,7 +153,7 @@ class SensorLoggingService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopLoggingAndSelf(errorMessage = "Foreground service time limit reached; CSV saved cleanly.")
+        stopLoggingAndSelf(errorMessage = "Foreground service time limit reached; log saved cleanly.")
     }
 
     override fun onDestroy() {
@@ -178,6 +178,7 @@ class SensorLoggingService : Service() {
         val initial = LoggingSessionState(
             status = LoggingStatus.RECORDING,
             activeRateHz = config.rate.hz,
+            activeFormat = config.format,
         )
         SensorLoggingRuntime.updateStats(initial)
         promoteForeground(config, initial)
@@ -290,7 +291,7 @@ class SensorLoggingService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Recording CSV (${config.rate.label})")
+            .setContentTitle("Recording ${config.format.label} (${config.rate.label})")
             .setContentText(statusLine)
             .setSubText(state.activeFileName ?: "Downloads/${LogFileRepository.RELATIVE_SUBDIR}/")
             .setOngoing(true)

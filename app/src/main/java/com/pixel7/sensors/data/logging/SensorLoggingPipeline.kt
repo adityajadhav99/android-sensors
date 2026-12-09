@@ -7,10 +7,12 @@ import com.pixel7.sensors.data.location.RawGnssEvent
 import com.pixel7.sensors.data.sensors.RawSensorEvent
 import com.pixel7.sensors.domain.logging.CsvLogFormatter
 import com.pixel7.sensors.domain.logging.CsvRowSample
+import com.pixel7.sensors.domain.logging.LogFileFormat
 import com.pixel7.sensors.domain.logging.LoggingConfig
 import com.pixel7.sensors.domain.logging.LoggingSessionState
 import com.pixel7.sensors.domain.logging.LoggingStatus
 import com.pixel7.sensors.domain.logging.SavedLogInfo
+import com.pixel7.sensors.domain.logging.XlsxWorkbookWriter
 import com.pixel7.sensors.domain.math.BarometerMath
 import com.pixel7.sensors.domain.math.GnssMath
 import com.pixel7.sensors.domain.math.MagneticMath
@@ -34,17 +36,36 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+private class CountingOutputStream(
+    private val delegate: OutputStream,
+    private val counter: AtomicLong,
+) : OutputStream() {
+    override fun write(b: Int) {
+        delegate.write(b)
+        counter.incrementAndGet()
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        delegate.write(b, off, len)
+        counter.addAndGet(len.toLong())
+    }
+
+    override fun flush() = delegate.flush()
+    override fun close() = delegate.close()
+}
+
 /**
- * Synchronized multi-sensor CSV recording pipeline for Google Pixel 7.
+ * Synchronized multi-sensor XLSX / CSV recording pipeline for Google Pixel 7.
  *
  * Consumes shared hardware streams from [TelemetryHub], maintains latest-sample state per channel
  * in memory, samples at a fixed user-chosen rate (1..100 Hz) in standard SI units and Pixel 7
- * device coordinates, and streams formatted CSV rows asynchronously to MediaStore Downloads.
+ * device coordinates, and streams rows asynchronously to MediaStore Downloads.
  */
 class SensorLoggingPipeline(
     context: Context,
@@ -56,8 +77,8 @@ class SensorLoggingPipeline(
 ) {
     private val appContext = context.applicationContext
     private val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val lineChannel = Channel<String>(
-        capacity = LINE_QUEUE_CAPACITY,
+    private val sampleChannel = Channel<CsvRowSample>(
+        capacity = SAMPLE_QUEUE_CAPACITY,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
@@ -74,6 +95,12 @@ class SensorLoggingPipeline(
 
     @Volatile
     private var pendingFile: PendingLogFile? = null
+
+    @Volatile
+    private var countingStream: CountingOutputStream? = null
+
+    @Volatile
+    private var xlsxWriter: XlsxWorkbookWriter? = null
 
     @Volatile
     private var sessionStartElapsedNs: Long = 0L
@@ -135,25 +162,43 @@ class SensorLoggingPipeline(
             hour = nowLocal.hour,
             minute = nowLocal.minute,
             second = nowLocal.second,
+            extension = config.format.extension,
         )
 
         pipelineScope.launch(Dispatchers.IO) {
             val opened = try {
-                val file = LogFileRepository.openPendingCsvFile(appContext, fileName)
-                val headerBytes = (CsvLogFormatter.HEADER_LINE + "\n").toByteArray(StandardCharsets.UTF_8)
-                file.outputStream.write(headerBytes)
-                file.outputStream.flush()
-                bytesWritten.set(headerBytes.size.toLong())
+                val file = LogFileRepository.openPendingLogFile(
+                    context = appContext,
+                    fileName = fileName,
+                    mimeType = config.format.mimeType,
+                )
+                val counted = CountingOutputStream(file.outputStream, bytesWritten)
+                countingStream = counted
+
+                when (config.format) {
+                    LogFileFormat.CSV -> {
+                        val headerBytes = (CsvLogFormatter.HEADER_LINE + "\n").toByteArray(StandardCharsets.UTF_8)
+                        counted.write(headerBytes)
+                        counted.flush()
+                    }
+
+                    LogFileFormat.XLSX -> {
+                        val writer = XlsxWorkbookWriter(counted)
+                        writer.flush()
+                        xlsxWriter = writer
+                    }
+                }
                 file
             } catch (t: Throwable) {
                 if (!isStopped.get()) {
-                    onFatalError(t.message ?: "Unable to open CSV log file")
+                    onFatalError(t.message ?: "Unable to open ${config.format.label} log file")
                 }
                 return@launch
             }
 
             if (isStopped.get()) {
-                runCatching { opened.outputStream.close() }
+                runCatching { xlsxWriter?.close() }
+                runCatching { countingStream?.close() ?: opened.outputStream.close() }
                 LogFileRepository.deletePendingFile(appContext, opened.uri)
                 return@launch
             }
@@ -168,6 +213,7 @@ class SensorLoggingPipeline(
                     status = LoggingStatus.RECORDING,
                     activeFileName = opened.displayName,
                     activeRateHz = config.rate.hz,
+                    activeFormat = config.format,
                     elapsedMs = 0L,
                     rowsWritten = 0L,
                     bytesWritten = bytesWritten.get(),
@@ -189,7 +235,7 @@ class SensorLoggingPipeline(
             }
 
             writerJob = pipelineScope.launch(Dispatchers.IO) {
-                runCsvWriterLoop(opened)
+                runWriterLoop()
             }
 
             tickerJob = pipelineScope.launch {
@@ -210,7 +256,7 @@ class SensorLoggingPipeline(
         sensorCollectorJob?.cancel()
         gnssCollectorJob?.cancel()
         statsJob?.cancel()
-        lineChannel.close()
+        sampleChannel.close()
 
         runCatching { writerJob?.join() }
 
@@ -224,9 +270,11 @@ class SensorLoggingPipeline(
         var saved: SavedLogInfo? = null
         if (file != null) {
             withContext(Dispatchers.IO) {
+                runCatching { xlsxWriter?.close() }
                 runCatching {
-                    file.outputStream.flush()
-                    file.outputStream.close()
+                    val s = countingStream ?: file.outputStream
+                    s.flush()
+                    s.close()
                 }
                 LogFileRepository.finalizePendingFile(appContext, file.uri)
             }
@@ -238,6 +286,8 @@ class SensorLoggingPipeline(
                 bytesWritten = bytesWritten.get(),
                 durationMs = elapsedMs,
                 rateHz = config.rate.hz,
+                format = config.format,
+                mimeType = config.format.mimeType,
             )
             cachedSavedInfo = saved
         }
@@ -257,7 +307,6 @@ class SensorLoggingPipeline(
             }
             if (fix != null) {
                 declinationDeg = fix.declinationDeg
-                // Populate recent cached fix without marking gnssDirty so gnss_updated stays 0 until a new fix arrives
                 applyGnssFixLocked(fix, markUpdated = false)
             }
         }
@@ -363,15 +412,11 @@ class SensorLoggingPipeline(
         if (!config.sensors.gnss) return
         synchronized(stateLock) {
             when (event) {
-                is RawGnssEvent.FixUpdate -> {
-                    applyGnssFixLocked(event, markUpdated = true)
-                }
-
+                is RawGnssEvent.FixUpdate -> applyGnssFixLocked(event, markUpdated = true)
                 is RawGnssEvent.SatellitesUpdate -> {
                     satsUsed = event.usedCount
                     hasL5Lock = event.hasL5Lock
                 }
-
                 is RawGnssEvent.ProviderStatus -> Unit
             }
         }
@@ -479,7 +524,6 @@ class SensorLoggingPipeline(
     private suspend fun runSamplingTicker(startElapsedNs: Long) {
         val periodNs = config.rate.periodNs
         var tickIndex = 0L
-        val sb = StringBuilder(384)
 
         while (pipelineScope.isActive && !isStopped.get()) {
             val targetNs = startElapsedNs + tickIndex * periodNs
@@ -492,8 +536,7 @@ class SensorLoggingPipeline(
 
             val sampleElapsedNs = SystemClock.elapsedRealtimeNanos()
             val rowSample = snapshotRow(sampleElapsedNs, startElapsedNs)
-            val line = CsvLogFormatter.formatRow(rowSample, sb) + "\n"
-            lineChannel.trySend(line)
+            sampleChannel.trySend(rowSample)
 
             tickIndex++
             val behindNs = sampleElapsedNs - targetNs
@@ -503,28 +546,48 @@ class SensorLoggingPipeline(
         }
     }
 
-    private suspend fun runCsvWriterLoop(file: PendingLogFile) {
+    private suspend fun runWriterLoop() {
+        val stream = countingStream ?: return
+        val csvBuilder = StringBuilder(384)
         var lastFlushMs = SystemClock.elapsedRealtime()
         try {
-            for (line in lineChannel) {
-                val bytes = line.toByteArray(StandardCharsets.UTF_8)
-                file.outputStream.write(bytes)
+            for (sample in sampleChannel) {
+                when (config.format) {
+                    LogFileFormat.CSV -> {
+                        val line = CsvLogFormatter.formatRow(sample, csvBuilder) + "\n"
+                        stream.write(line.toByteArray(StandardCharsets.UTF_8))
+                    }
+
+                    LogFileFormat.XLSX -> {
+                        xlsxWriter?.writeRow(sample)
+                    }
+                }
                 rowsWritten.incrementAndGet()
-                bytesWritten.addAndGet(bytes.size.toLong())
 
                 val nowMs = SystemClock.elapsedRealtime()
                 if (nowMs - lastFlushMs >= FLUSH_INTERVAL_MS) {
-                    file.outputStream.flush()
+                    when (config.format) {
+                        LogFileFormat.CSV -> stream.flush()
+                        LogFileFormat.XLSX -> xlsxWriter?.flush()
+                    }
                     lastFlushMs = nowMs
                 }
             }
-            file.outputStream.flush()
+            when (config.format) {
+                LogFileFormat.CSV -> stream.flush()
+                LogFileFormat.XLSX -> xlsxWriter?.flush()
+            }
         } catch (_: CancellationException) {
-            runCatching { file.outputStream.flush() }
+            runCatching {
+                when (config.format) {
+                    LogFileFormat.CSV -> stream.flush()
+                    LogFileFormat.XLSX -> xlsxWriter?.flush()
+                }
+            }
         } catch (e: IOException) {
             if (!isStopped.get()) {
                 isStopped.set(true)
-                onFatalError(e.message ?: "Disk write failure while logging CSV")
+                onFatalError(e.message ?: "Disk write failure while logging ${config.format.label}")
             }
         }
     }
@@ -551,6 +614,7 @@ class SensorLoggingPipeline(
                     status = LoggingStatus.RECORDING,
                     activeFileName = fileName,
                     activeRateHz = config.rate.hz,
+                    activeFormat = config.format,
                     elapsedMs = elapsedMs,
                     rowsWritten = totalRows,
                     bytesWritten = bytesWritten.get(),
@@ -562,7 +626,7 @@ class SensorLoggingPipeline(
     }
 
     companion object {
-        private const val LINE_QUEUE_CAPACITY = 512
+        private const val SAMPLE_QUEUE_CAPACITY = 512
         private const val FLUSH_INTERVAL_MS = 2_000L
         private const val STATS_INTERVAL_MS = 500L
     }

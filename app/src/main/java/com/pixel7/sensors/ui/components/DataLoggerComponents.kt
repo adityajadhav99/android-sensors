@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.pixel7.sensors.domain.logging.CsvLogFormatter
+import com.pixel7.sensors.domain.logging.LogFileFormat
 import com.pixel7.sensors.domain.logging.LoggingConfig
 import com.pixel7.sensors.domain.logging.LoggingRateHz
 import com.pixel7.sensors.domain.logging.LoggingSensorGroups
@@ -53,11 +54,12 @@ fun ActiveLoggingStrip(
     modifier: Modifier = Modifier,
 ) {
     val label = if (session.status == LoggingStatus.FINALIZING) {
-        "FINALIZING CSV..."
+        "FINALIZING ${session.activeFormat.label}..."
     } else {
         String.format(
             Locale.US,
-            "REC · %d Hz · %s · %,d rows · %s",
+            "REC %s · %d Hz · %s · %,d rows · %s",
+            session.activeFormat.label,
             session.activeRateHz,
             CsvLogFormatter.formatDurationMmSs(session.elapsedMs),
             session.rowsWritten,
@@ -115,6 +117,7 @@ fun DataLoggerCard(
     onUpdateConfig: (LoggingConfig) -> Unit,
     onOpenSettings: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onAnalyzeSavedLog: (SavedLogInfo) -> Unit,
     onShareSavedLog: (SavedLogInfo) -> Unit,
     onSaveAsSavedLog: (SavedLogInfo) -> Unit,
     onDismissSavedLog: () -> Unit,
@@ -138,13 +141,13 @@ fun DataLoggerCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("CSV DATA LOGGER", style = CockpitTextStyles.LabelMicro)
+                Text("SENSOR DATA LOGGER", style = CockpitTextStyles.LabelMicro)
                 val subText = if (session.isRecording) {
-                    "LOGGING · ${CsvLogFormatter.formatDurationMmSs(session.elapsedMs)} · ${session.activeRateHz} Hz"
+                    "LOGGING ${session.activeFormat.label} · ${CsvLogFormatter.formatDurationMmSs(session.elapsedMs)} · ${session.activeRateHz} Hz"
                 } else if (session.status == LoggingStatus.FINALIZING) {
-                    "FINALIZING DOWNLOADS CSV..."
+                    "FINALIZING DOWNLOADS ${session.activeFormat.label}..."
                 } else {
-                    "${config.rate.label} · ${config.sensors.enabledCount}/5 GROUPS · ~${String.format(Locale.US, "%.1f", config.rate.approxMbPerMin)} MB/min"
+                    "${config.format.label} · ${config.rate.label} · ${config.sensors.enabledCount}/5 GROUPS"
                 }
                 Text(
                     text = subText,
@@ -163,6 +166,20 @@ fun DataLoggerCard(
         }
 
         if (!isBusy) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("FORMAT", style = CockpitTextStyles.LabelMicro)
+                val formats = LogFileFormat.entries
+                ToggleChipGroup(
+                    options = formats.map { it.label },
+                    selectedIndex = formats.indexOf(config.format).coerceAtLeast(0),
+                    onSelect = { idx -> onUpdateConfig(config.copy(format = formats[idx])) },
+                    activeColor = CockpitColors.AxisZ,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -246,9 +263,9 @@ fun DataLoggerCard(
             ),
         ) {
             val buttonLabel = when (session.status) {
-                LoggingStatus.RECORDING -> "■ STOP & SAVE CSV"
-                LoggingStatus.FINALIZING -> "SAVING CSV..."
-                LoggingStatus.IDLE, LoggingStatus.ERROR -> "● START CSV LOGGING"
+                LoggingStatus.RECORDING -> "■ STOP & SAVE ${session.activeFormat.label}"
+                LoggingStatus.FINALIZING -> "SAVING ${session.activeFormat.label}..."
+                LoggingStatus.IDLE, LoggingStatus.ERROR -> "● START ${config.format.label} LOGGING"
             }
             Text(
                 text = buttonLabel,
@@ -311,9 +328,14 @@ fun DataLoggerCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    StatusPill(
+                        text = "ANALYZE",
+                        accentColor = CockpitColors.SuccessGreen,
+                        onClick = { onAnalyzeSavedLog(saved) },
+                    )
                     StatusPill(
                         text = "SHARE",
                         accentColor = CockpitColors.Amber,
@@ -365,9 +387,9 @@ fun DataLoggerSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("CSV LOGGER SETTINGS", style = CockpitTextStyles.TabularMedium)
+                    Text("DATA LOGGER SETTINGS", style = CockpitTextStyles.TabularMedium)
                     Text(
-                        text = "~${String.format(Locale.US, "%.1f", config.rate.approxMbPerMin)} MB/min · SI units · Pixel 7 frame",
+                        text = "${config.format.label} · SI units · Pixel 7 device frame",
                         style = CockpitTextStyles.TabularSmall,
                     )
                 }
@@ -380,8 +402,24 @@ fun DataLoggerSettingsSheet(
 
             if (isRecording) {
                 Text(
-                    text = "Stop active recording to change sampling rate or sensor groups.",
+                    text = "Stop active recording to change format, rate, or sensor groups.",
                     style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.WarningOrange),
+                )
+            }
+
+            Column(
+                modifier = Modifier.alpha(if (isRecording) 0.5f else 1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("OUTPUT FILE FORMAT", style = CockpitTextStyles.LabelMicro)
+                val formats = LogFileFormat.entries
+                ToggleChipGroup(
+                    options = formats.map { "${it.label} (.${it.extension})" },
+                    selectedIndex = formats.indexOf(config.format).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        if (!isRecording) onUpdateConfig(config.copy(format = formats[idx]))
+                    },
+                    activeColor = CockpitColors.AxisZ,
                 )
             }
 
@@ -554,6 +592,7 @@ private fun DataLoggerCardIdleAndSavedPreview() {
             onUpdateConfig = {},
             onOpenSettings = {},
             onRequestLocationPermission = {},
+            onAnalyzeSavedLog = {},
             onShareSavedLog = {},
             onSaveAsSavedLog = {},
             onDismissSavedLog = {},
@@ -570,11 +609,12 @@ private fun DataLoggerCardRecordingPreview() {
             config = LoggingConfig(rate = LoggingRateHz.HZ_100),
             session = LoggingSessionState(
                 status = LoggingStatus.RECORDING,
-                activeFileName = "pixel7_log_20261209_121500.csv",
+                activeFileName = "pixel7_log_20261209_121500.xlsx",
                 activeRateHz = 100,
+                activeFormat = LogFileFormat.XLSX,
                 elapsedMs = 32_500L,
                 rowsWritten = 3_250L,
-                bytesWritten = 1_140_200L,
+                bytesWritten = 440_200L,
                 measuredHz = 99.8f,
                 gnssFixesLogged = 32L,
             ),
@@ -584,6 +624,7 @@ private fun DataLoggerCardRecordingPreview() {
             onUpdateConfig = {},
             onOpenSettings = {},
             onRequestLocationPermission = {},
+            onAnalyzeSavedLog = {},
             onShareSavedLog = {},
             onSaveAsSavedLog = {},
             onDismissSavedLog = {},

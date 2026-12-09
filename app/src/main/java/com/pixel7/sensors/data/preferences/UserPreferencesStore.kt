@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.pixel7.sensors.domain.logging.LogFileFormat
 import com.pixel7.sensors.domain.logging.LoggingConfig
 import com.pixel7.sensors.domain.logging.LoggingRateHz
 import com.pixel7.sensors.domain.logging.LoggingSensorGroups
@@ -88,6 +89,7 @@ class UserPreferencesStore(context: Context) {
 
     val loggingConfig: Flow<LoggingConfig> = dataStore.data.map { prefs ->
         LoggingConfig(
+            format = LogFileFormat.fromName(prefs[KEY_LOG_FORMAT]),
             rate = LoggingRateHz.fromHz(prefs[KEY_LOG_RATE_HZ] ?: LoggingRateHz.HZ_50.hz),
             sensors = LoggingSensorGroups(
                 imu = prefs[KEY_LOG_IMU] ?: true,
@@ -101,6 +103,7 @@ class UserPreferencesStore(context: Context) {
 
     suspend fun saveLoggingConfig(config: LoggingConfig) {
         dataStore.edit { prefs ->
+            prefs[KEY_LOG_FORMAT] = config.format.name
             prefs[KEY_LOG_RATE_HZ] = config.rate.hz
             prefs[KEY_LOG_IMU] = config.sensors.imu
             prefs[KEY_LOG_GNSS] = config.sensors.gnss
@@ -196,6 +199,7 @@ class UserPreferencesStore(context: Context) {
         private val KEY_ROS_TOPIC_PROX = booleanPreferencesKey("ros_topic_prox")
         private val KEY_ROS_TOPIC_TF = booleanPreferencesKey("ros_topic_tf")
 
+        private val KEY_LOG_FORMAT = stringPreferencesKey("log_format")
         private val KEY_LOG_RATE_HZ = intPreferencesKey("log_rate_hz")
         private val KEY_LOG_IMU = booleanPreferencesKey("log_imu")
         private val KEY_LOG_GNSS = booleanPreferencesKey("log_gnss")

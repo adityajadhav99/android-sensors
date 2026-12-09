@@ -8,11 +8,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pixel7.sensors.BuildConfig
 import com.pixel7.sensors.data.TelemetryHub
+import com.pixel7.sensors.data.analysis.LogAnalysisRepository
 import com.pixel7.sensors.data.location.RawGnssEvent
 import com.pixel7.sensors.data.logging.LogFileRepository
 import com.pixel7.sensors.data.logging.SensorLoggingRuntime
+import com.pixel7.sensors.data.logging.StoredLogFile
 import com.pixel7.sensors.data.preferences.UserPreferencesStore
 import com.pixel7.sensors.data.sensors.RawSensorEvent
+import com.pixel7.sensors.domain.analysis.LogAnalysisReport
 import com.pixel7.sensors.domain.logging.CsvLogFormatter
 import com.pixel7.sensors.domain.logging.LoggingConfig
 import com.pixel7.sensors.domain.logging.LoggingSessionState
@@ -53,9 +56,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+data class LogAnalyzerUiState(
+    val isLoading: Boolean = false,
+    val loadedUriString: String? = null,
+    val report: LogAnalysisReport? = null,
+    val recentLogs: List<StoredLogFile> = emptyList(),
+    val errorMessage: String? = null,
+)
 
 data class CockpitUiState(
     val orientation: OrientationSnapshot = OrientationSnapshot(),
@@ -75,6 +87,7 @@ data class CockpitUiState(
     val rosTelemetry: RosTelemetryStats = RosTelemetryStats(),
     val loggingConfig: LoggingConfig = LoggingConfig(),
     val loggingSession: LoggingSessionState = LoggingSessionState(),
+    val analyzer: LogAnalyzerUiState = LogAnalyzerUiState(),
 )
 
 /**
@@ -100,6 +113,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private val displayRotationFlow = MutableStateFlow(DisplayRotation.ROTATION_0)
     private val powerSaveModeFlow = MutableStateFlow(powerManager.isPowerSaveMode)
     private val hasCachedDeclinationFlow = MutableStateFlow(false)
+    private val analyzerStateFlow = MutableStateFlow(LogAnalyzerUiState())
 
     private val stateLock = Any()
 
@@ -112,6 +126,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var latestRosTelemetry = RosTelemetryStats()
     private var latestLoggingConfig = LoggingConfig()
     private var latestLoggingSession = SensorLoggingRuntime.sessionState.value
+    private var latestAnalyzerState = LogAnalyzerUiState()
     private var latestDisplayRotation = DisplayRotation.ROTATION_0
     private var latestRotationMatrix: FloatArray? = null
     private var latestHeadingAccuracyDeg: Float? = null
@@ -215,9 +230,26 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             launch {
+                var lastSeenSavedUri: String? = SensorLoggingRuntime.sessionState.value.lastSavedLog?.contentUriString
                 SensorLoggingRuntime.sessionState.collect { session ->
+                    val newSavedUri = session.lastSavedLog?.contentUriString
+                    val savedChanged = newSavedUri != null && newSavedUri != lastSeenSavedUri && !session.isBusy
+                    if (savedChanged) {
+                        lastSeenSavedUri = newSavedUri
+                    }
                     synchronized(stateLock) {
                         latestLoggingSession = session
+                        stateDirty = true
+                    }
+                    if (savedChanged) {
+                        refreshRecentLogs()
+                    }
+                }
+            }
+            launch {
+                analyzerStateFlow.collect { analyzerUi ->
+                    synchronized(stateLock) {
+                        latestAnalyzerState = analyzerUi
                         stateDirty = true
                     }
                 }
@@ -632,6 +664,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             rosTelemetry = latestRosTelemetry,
             loggingConfig = latestLoggingConfig,
             loggingSession = latestLoggingSession,
+            analyzer = latestAnalyzerState,
         )
     }
 
@@ -639,6 +672,9 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     fun setActiveTab(tab: CockpitTab) {
         activeTabFlow.value = tab
+        if (tab == CockpitTab.ANALYZE) {
+            refreshRecentLogs()
+        }
     }
 
     fun updateDisplayRotation(rotation: DisplayRotation) {
@@ -710,7 +746,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             latestLoggingSession.lastSavedLog?.contentUriString
         } ?: SensorLoggingRuntime.sessionState.value.lastSavedLog?.contentUriString
         if (sourceUriString.isNullOrBlank()) {
-            SensorLoggingRuntime.setExportNotice("No recorded CSV file available.")
+            SensorLoggingRuntime.setExportNotice("No recorded log file available.")
             return
         }
         val sourceUri = Uri.parse(sourceUriString)
@@ -730,6 +766,56 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+    }
+
+    fun refreshRecentLogs() {
+        viewModelScope.launch {
+            val logs = withContext(Dispatchers.IO) {
+                LogAnalysisRepository.listRecentLogs(getApplication())
+            }
+            analyzerStateFlow.update { it.copy(recentLogs = logs) }
+        }
+    }
+
+    fun loadLogForAnalysis(uri: Uri, displayNameOverride: String? = null) {
+        analyzerStateFlow.update {
+            it.copy(
+                isLoading = true,
+                loadedUriString = uri.toString(),
+                errorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    LogAnalysisRepository.loadAndAnalyze(
+                        context = getApplication(),
+                        uri = uri,
+                        displayNameOverride = displayNameOverride,
+                    )
+                }
+            }
+            result.onSuccess { report ->
+                analyzerStateFlow.update {
+                    it.copy(
+                        isLoading = false,
+                        report = report,
+                        errorMessage = null,
+                    )
+                }
+            }.onFailure { err ->
+                analyzerStateFlow.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Failed to parse telemetry file.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAnalyzerError() {
+        analyzerStateFlow.update { it.copy(errorMessage = null) }
     }
 
     fun tareHorizon() {

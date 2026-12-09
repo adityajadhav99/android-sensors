@@ -10,6 +10,7 @@ enum class CockpitTab(val label: String, val title: String) {
     IMU("IMU", "IMU & ATTITUDE"),
     GNSS("GNSS", "GNSS & SKYPLOT"),
     SENSORS("Sensors", "BARO & DIAGNOSTICS"),
+    ANALYZE("Analyze", "LOG ANALYZER"),
     ROS("ROS", "ROS 2 PUBLISHER"),
     ;
 
@@ -142,6 +143,11 @@ object SensorProfilePolicy {
                 light = true,
                 proximity = true, // Wake-up proximity ONLY active while inspecting Sensors tab
                 uiEmitIntervalMs = 150L, // Baro 5 Hz, ALS/Prox 2 Hz
+            )
+
+            CockpitTab.ANALYZE -> SensorSubscriptionProfile(
+                // Offline log inspection powers off all live hardware sensors & GNSS
+                uiEmitIntervalMs = 250L,
             )
 
             CockpitTab.ROS -> SensorSubscriptionProfile(

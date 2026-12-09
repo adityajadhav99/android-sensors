@@ -197,10 +197,10 @@ fun SensorsDiagnosticsScreen(
             }
             Text("• Cloud Backup & Device Transfer: EXCLUDED", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
             Text("• Location Engine: Pure AOSP LocationManager", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
-            Text("• Telemetry Persistence: Ephemeral RAM (Opt-In CSV -> Downloads)", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
+            Text("• Telemetry Persistence: Ephemeral RAM (Opt-In XLSX/CSV -> Downloads)", style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.TextPrimary))
             if (state.loggingSession.isRecording) {
                 Text(
-                    text = "• CSV Logger: RECORDING ${state.loggingSession.activeRateHz} Hz (${CsvLogFormatter.formatDurationMmSs(state.loggingSession.elapsedMs)} · ${state.loggingSession.rowsWritten} rows)",
+                    text = "• Data Logger: RECORDING ${state.loggingSession.activeFormat.label} ${state.loggingSession.activeRateHz} Hz (${CsvLogFormatter.formatDurationMmSs(state.loggingSession.elapsedMs)} · ${state.loggingSession.rowsWritten} rows)",
                     style = CockpitTextStyles.TabularSmall.copy(color = CockpitColors.SignalRed),
                 )
             }

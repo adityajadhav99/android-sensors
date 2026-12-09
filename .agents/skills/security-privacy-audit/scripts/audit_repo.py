@@ -278,8 +278,20 @@ def audit_source_file(path: Path, root: Path, findings: list[Finding]) -> None:
                 )
             )
 
-    if ("/domain/math/" in norm or "/domain/ros/" in norm or "/domain/logging/" in norm) and re.search(r"^\s*import\s+android\.", cleaned, re.M):
-        findings.append(Finding("ERROR", rel, "DOMAIN_BOUNDARY", "domain/math/, domain/ros/, and domain/logging/ must be pure Kotlin with zero android.* imports"))
+    if (
+        "/domain/math/" in norm
+        or "/domain/ros/" in norm
+        or "/domain/logging/" in norm
+        or "/domain/analysis/" in norm
+    ) and re.search(r"^\s*import\s+android\.", cleaned, re.M):
+        findings.append(
+            Finding(
+                "ERROR",
+                rel,
+                "DOMAIN_BOUNDARY",
+                "domain/math/, domain/ros/, domain/logging/, and domain/analysis/ must be pure Kotlin with zero android.* imports",
+            )
+        )
 
     if not is_test and SENSITIVE_LOG_PATTERN.search(cleaned):
         findings.append(Finding("WARN", rel, "SENSITIVE_LOG", "Possible raw GPS coordinate logging detected; ensure BuildConfig.DEBUG gating and redaction"))

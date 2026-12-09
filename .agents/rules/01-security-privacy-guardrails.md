@@ -35,7 +35,7 @@ This app is a **personal, strictly local-only sensor cockpit** for a Google Pixe
 
 ### Conditionally Gated Permissions (Require explicit user approval)
 - `android.permission.HIGH_SAMPLING_RATE_SENSORS`: Only needed if sampling IMU/magnetometer **above 200 Hz** (`samplingPeriodUs < 5000`). **Default to `<= 100 Hz` (`10_000 µs`)** so this permission is NOT needed.
-- `android.permission.FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_LOCATION`, and `POST_NOTIFICATIONS`: **User-approved** for the opt-in local-only **CSV Sensor Data Logger** (`SensorLoggingService`, `android:exported="false"`) across both `airgapped` and `robotics` flavors so screen-off recording completes cleanly, plus local-LAN ROS publishing in `robotics`. Never starts silently; always shows a persistent notification with a `STOP REC` button.
+- `android.permission.FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_LOCATION`, and `POST_NOTIFICATIONS`: **User-approved** for the opt-in local-only **XLSX/CSV Sensor Data Logger** (`SensorLoggingService`, `android:exported="false"`) across both `airgapped` and `robotics` flavors so screen-off recording completes cleanly, plus local-LAN ROS publishing in `robotics`. Never starts silently; always shows a persistent notification with a `STOP REC` button.
 
 ### Permanently Forbidden Permissions
 - `ACCESS_BACKGROUND_LOCATION`
@@ -90,11 +90,11 @@ Android automatically backs up app files to Google Drive unless explicitly disab
        </device-transfer>
    </data-extraction-rules>
    ```
-3. **Ephemeral Telemetry & Opt-In CSV Logging Rule:**
+3. **Ephemeral Telemetry & Opt-In Local Logging Rule:**
    - Keep live sensor waveforms, compass history, and GNSS readings in **bounded in-memory ring buffers** (e.g., last 5–30 seconds).
    - **Never** silently write GPS coordinates, timestamps, or motion logs to disk, databases, or `SharedPreferences`.
-   - Only non-sensitive UI/logger preferences (e.g., preferred speed unit `km/h` vs `mph`, True vs Magnetic North toggle, local QNH reference pressure, CSV sampling rate & sensor group toggles) may be saved locally in Jetpack DataStore Preferences.
-   - **Opt-In User-Initiated CSV Recording:** When the user explicitly taps `REC` / `Start CSV Logging`, write the 47-column synchronized CSV stream strictly locally to `Downloads/Pixel7Cockpit/` via `MediaStore.Downloads` (`IS_PENDING`, zero storage permissions on API 33+), with optional **Share** (`ACTION_SEND`) or **Save As** via Android's Storage Access Framework (`ActivityResultContracts.CreateDocument`).
+   - Only non-sensitive UI/logger preferences (e.g., preferred speed unit `km/h` vs `mph`, True vs Magnetic North toggle, local QNH reference pressure, logger format `.xlsx`/`.csv`, sampling rate & sensor group toggles) may be saved locally in Jetpack DataStore Preferences.
+   - **Opt-In User-Initiated XLSX/CSV Recording & Offline Analysis:** When the user explicitly taps `REC` / `Start Logging`, write the 47-column synchronized workbook/CSV strictly locally to `Downloads/Pixel7Cockpit/` via `MediaStore.Downloads` (`IS_PENDING`, zero storage permissions on API 33+), with optional **Share** (`ACTION_SEND`), **Save As** (`ActivityResultContracts.CreateDocument`), and 100% offline inspection in the **Analyze** tab (also supporting `ActivityResultContracts.OpenDocument` for user-picked `.xlsx`/`.csv` files).
 
 ---
 

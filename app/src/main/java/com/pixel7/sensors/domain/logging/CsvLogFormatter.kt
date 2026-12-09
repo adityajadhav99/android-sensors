@@ -192,16 +192,30 @@ object CsvLogFormatter {
         hour: Int,
         minute: Int,
         second: Int,
+        extension: String = "csv",
     ): String = String.format(
         Locale.US,
-        "pixel7_log_%04d%02d%02d_%02d%02d%02d.csv",
+        "pixel7_log_%04d%02d%02d_%02d%02d%02d.%s",
         year,
         month,
         day,
         hour,
         minute,
         second,
+        extension.lowercase(Locale.US),
     )
+
+    fun excelColumnName(zeroBasedIndex: Int): String {
+        require(zeroBasedIndex >= 0) { "Column index must be non-negative" }
+        val sb = StringBuilder(3)
+        var idx = zeroBasedIndex
+        while (idx >= 0) {
+            val rem = idx % 26
+            sb.append(('A'.code + rem).toChar())
+            idx = (idx / 26) - 1
+        }
+        return sb.reverse().toString()
+    }
 
     fun formatDurationMmSs(elapsedMs: Long): String {
         val totalSec = (elapsedMs / 1000L).coerceAtLeast(0L)
