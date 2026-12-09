@@ -78,6 +78,7 @@ fun LogAnalyzerScreen(
     onOpenFilePicker: () -> Unit,
     onRefreshRecentLogs: () -> Unit,
     onSelectRecentLog: (StoredLogFile) -> Unit,
+    onSetSpeedUnit: (SpeedUnit) -> Unit,
     onClearError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -273,10 +274,23 @@ fun LogAnalyzerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("SESSION OVERVIEW", style = CockpitTextStyles.LabelMicro)
-                Text(
-                    text = log.startIsoUtc ?: log.sourceFormat.label,
-                    style = CockpitTextStyles.TabularSmall,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusPill(
+                        text = speedUnit.label,
+                        accentColor = CockpitColors.Amber,
+                        onClick = {
+                            val entries = SpeedUnit.entries
+                            onSetSpeedUnit(entries[(entries.indexOf(speedUnit) + 1) % entries.size])
+                        },
+                    )
+                    Text(
+                        text = log.startIsoUtc ?: log.sourceFormat.label,
+                        style = CockpitTextStyles.TabularSmall,
+                    )
+                }
             }
 
             if (log.wasTruncated) {
@@ -319,7 +333,7 @@ fun LogAnalyzerScreen(
                     modifier = Modifier.weight(1f),
                 )
                 AxisMetricTile(
-                    label = "MAX SPD",
+                    label = "MAX ${speedUnit.label}",
                     value = String.format(Locale.US, "%.1f", maxSpdDisp),
                     accentColor = CockpitColors.Amber,
                     modifier = Modifier.weight(1f),
@@ -450,6 +464,24 @@ fun LogAnalyzerScreen(
                         inactiveTrackColor = CockpitColors.TrackMuted,
                     ),
                 )
+            }
+
+            // Speed unit selector directly above Speed-vs-Time plot
+            if (selectedGroup == AnalysisSignalGroup.SPEED_ALT) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("SPEED UNIT", style = CockpitTextStyles.LabelMicro)
+                    val speedUnits = SpeedUnit.entries
+                    ToggleChipGroup(
+                        options = speedUnits.map { it.label },
+                        selectedIndex = speedUnits.indexOf(speedUnit).coerceAtLeast(0),
+                        onSelect = { idx -> onSetSpeedUnit(speedUnits[idx]) },
+                        activeColor = CockpitColors.Amber,
+                    )
+                }
             }
 
             // Render Chart(s) & Stats for selected signal group
@@ -1035,6 +1067,7 @@ private fun LogAnalyzerScreenPreview() {
             onOpenFilePicker = {},
             onRefreshRecentLogs = {},
             onSelectRecentLog = {},
+            onSetSpeedUnit = {},
             onClearError = {},
         )
     }

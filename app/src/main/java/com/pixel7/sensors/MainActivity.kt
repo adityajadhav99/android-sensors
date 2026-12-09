@@ -561,6 +561,7 @@ private fun Pixel7CockpitApp(
                 onOpenFilePicker = onOpenLogPicker,
                 onRefreshRecentLogs = onRefreshRecentLogs,
                 onSelectRecentLog = onSelectRecentLog,
+                onSetSpeedUnit = onSetSpeedUnit,
                 onClearError = onClearAnalyzerError,
                 modifier = contentMod,
             )
